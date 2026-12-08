@@ -18,9 +18,14 @@ import SwiftUI
 /// in extensions (Autocorrect, CodeBlocks, Find, InlineSelection,
 /// Notifications, Restyling, TextDelegate, WritingTools).
 public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
-    var documentId: String?
+    var documentId: String? {
+        didSet {
+            if documentId != oldValue { documentGeneration += 1 }
+        }
+    }
+    private var documentGeneration = 0
     var scrollYByDocumentID: [String: CGFloat] = [:]
-    @Binding var text: String
+    var textBinding: Binding<String>
     @Binding var isWikiLinkActive: Bool
     var fontName: String
     var fontSize: CGFloat
@@ -114,7 +119,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
          isWikiLinkActive: Binding<Bool>,
          onLinkClick: ((String) -> Void)?,
          onInlineSelectionChange: ((InlineSelectionState?) -> Void)?) {
-        _text = text
+        textBinding = text
         self.fontName = fontName
         self.fontSize = fontSize
         _isWikiLinkActive = isWikiLinkActive
@@ -125,6 +130,21 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         super.init()
         // Init + didSet share this helper so the observer tracks whichever service is current.
         subscribeToAppearanceNotification()
+    }
+
+    func scheduleTextSync(_ storageText: String) {
+        // The native editor is reused across tabs. Send queued edits to the
+        // binding that belonged to the document when the edit happened.
+        let destination = textBinding
+        let generation = documentGeneration
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.documentGeneration == generation {
+                self.lastSyncedText = storageText
+            }
+            if destination.wrappedValue != storageText {
+                destination.wrappedValue = storageText
+            }
+        }
     }
 
     /// (Re)register the syntax-highlighter appearance observer; idempotent and unsubscribes on nil.

@@ -15,6 +15,36 @@ private struct PasteTestImageProvider: EmbeddedImageProvider {
 @MainActor
 final class MarkdownEditingUXTests: XCTestCase {
 
+    func testQueuedEditKeepsItsOriginalDocumentBindingAcrossTabSwitches() async {
+        var first = "Original"
+        var second = ""
+        let coordinator = NativeTextViewWrapper(
+            text: Binding(get: { first }, set: { first = $0 }),
+            documentId: "first"
+        ).makeCoordinator()
+
+        coordinator.scheduleTextSync("Edited first")
+        coordinator.documentId = "second"
+        coordinator.textBinding = Binding(get: { second }, set: { second = $0 })
+        coordinator.lastSyncedText = second
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(first, "Edited first")
+        XCTAssertTrue(second.isEmpty)
+        XCTAssertEqual(coordinator.lastSyncedText, "")
+
+        coordinator.scheduleTextSync("Typed in the second tab")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(first, "Edited first")
+        XCTAssertEqual(second, "Typed in the second tab")
+    }
+
     // MARK: - 1. Standard Markdown List Raw Text & Continuation
 
     func testTypingListPrefixesPreservesStandardMarkdownRawText() {

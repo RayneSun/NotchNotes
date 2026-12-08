@@ -65,12 +65,7 @@ extension NativeTextViewCoordinator {
                 textStorage: tv.textStorage
             )
             self.wikiLinkMetadata = storageState.metadata
-            if storageState.storage != self.lastSyncedText {
-                DispatchQueue.main.async {
-                    self.lastSyncedText = storageState.storage
-                    self.text = storageState.storage
-                }
-            }
+            scheduleTextSync(storageState.storage)
         }
 
         let fullText = tv.string as NSString

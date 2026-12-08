@@ -280,6 +280,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             return
         }
 
+        if !isNodeSwitch {
+            context.coordinator.textBinding = $text
+        }
+
         if let bottomTextView = nsView.documentView as? NativeTextView {
             bottomTextView.onPasteImage = onPasteImage
         }
@@ -339,6 +343,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         if isNodeSwitch {
             context.coordinator.documentId = documentId
+            context.coordinator.textBinding = $text
             textView.undoManager?.removeAllActions()
             context.coordinator.didInitialFormatting = false
             context.coordinator.didEnsureLayoutForCurrentDocument = false

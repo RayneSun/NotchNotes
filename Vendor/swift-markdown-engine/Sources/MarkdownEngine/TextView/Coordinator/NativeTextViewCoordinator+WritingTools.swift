@@ -65,10 +65,7 @@ extension NativeTextViewCoordinator {
         if undoDuringSession {
             rebuildTextStorageAndStyle(textView, from: storage)
         }
-        DispatchQueue.main.async { [self] in
-            lastSyncedText = storage
-            text = storage
-        }
+        scheduleTextSync(storage)
     }
 
     // MARK: - Child window (Done/Original panel) position fix
