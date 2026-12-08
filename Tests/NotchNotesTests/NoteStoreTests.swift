@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MarkdownEngine
+import NotchNotesCore
 import XCTest
 @testable import NotchNotes
 
@@ -39,19 +40,46 @@ final class NoteStoreTests: XCTestCase {
         )
     }
 
-    func testTerminationFlushPersistsEditsAfterTheRevocationAlert() throws {
+    func testTerminationFlushPersistsLatestEdits() throws {
         let environment = try makeEnvironment()
         defer { environment.cleanUp() }
         let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
-        let settings = AppSettingsStore(defaults: environment.defaults, sleepDisabledState: { false })
+        let settings = AppSettingsStore(defaults: environment.defaults)
         let controller = NotchPanelController(store: store, settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: environment.defaults), startsEventMonitoring: false)
-        store.updateText("Before permission change")
-        settings.onRevocationNotice?()
-        XCTAssertEqual(NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL).text, "Before permission change")
         store.updateText("Last edit before quit")
         controller.flush()
         XCTAssertEqual(NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL).text, "Last edit before quit")
+    }
+
+    func testManualTitleAndAppBindingSurviveReloadAndSupportCLILookup() throws {
+        let environment = try makeEnvironment()
+        defer { environment.cleanUp() }
+        let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        let first = store.activeTabID
+        store.updateText("# Original heading\nBody")
+        store.setTitle("  Working notes  ", for: first)
+        XCTAssertTrue(store.bindApplication("com.apple.Safari", to: first))
+        store.addTab()
+        XCTAssertFalse(store.bindApplication("com.apple.Safari", to: store.activeTabID))
+        store.flush()
+
+        let restored = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        XCTAssertEqual(restored.title(for: first), "Working notes")
+        XCTAssertEqual(restored.noteID(boundTo: "com.apple.Safari"), first)
+        let index = try NoteTargetMatcher.resolveIndex(
+            in: restored.tabs, activeTabID: restored.activeTabID, target: "Working notes"
+        )
+        XCTAssertEqual(restored.tabs[index].id, first)
+        let second = restored.activeTabID
+        XCTAssertTrue(restored.bindApplication("com.apple.Safari", to: second, moveExistingBinding: true))
+        XCTAssertEqual(restored.noteID(boundTo: "com.apple.Safari"), second)
+        XCTAssertNil(restored.tabs[index].applicationBundleIdentifier)
+        restored.setTitle(" ", for: first)
+        restored.bindApplication(nil, to: second)
+        XCTAssertEqual(restored.title(for: first), "Original heading")
+        XCTAssertNil(restored.noteID(boundTo: "com.apple.Safari"))
+        restored.flush()
     }
 
     func testDeletedNoteCanBeRestoredWithoutLosingContent() throws {
@@ -118,7 +146,7 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertEqual(recovered.text, "Recovery copy")
     }
 
-    func testTitlePrefersFirstATXHeaderAfterBodyAndSkipsCodeBlocks() throws {
+    func testTitleUsesFirstContentLineAndFormatsMarkdownHeadings() throws {
         let environment = try makeEnvironment()
         defer { environment.cleanUp() }
 
@@ -143,14 +171,17 @@ final class NoteStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             store.title(for: store.activeTabID),
-            "Release Plan v2 [[Roadmap]]"
+            "Quick scratchpad note before any heading"
         )
+
+        store.updateText("## **Release** *Plan* `v2` [[Roadmap|550E8400-E29B-41D4-A716-446655440000]] ##\nBody")
+        XCTAssertEqual(store.title(for: store.activeTabID), "Release Plan v2 [[Roadmap]]")
 
         store.updateText("# Learn C#\nNotes on sharp")
         XCTAssertEqual(store.title(for: store.activeTabID), "Learn C#")
 
         store.updateText("#hashtag\n#### Deep Section")
-        XCTAssertEqual(store.title(for: store.activeTabID), "Deep Section")
+        XCTAssertEqual(store.title(for: store.activeTabID), "#hashtag")
     }
 
     func testTitleFallsBackWhenNoATXHeaderOrWhenHeaderIsEmpty() throws {

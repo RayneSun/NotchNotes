@@ -680,7 +680,7 @@ public enum NotchNotesCLIRunner {
                 guard tabs.count > 1 else {
                     throw NoteStorageError.cannotDeleteLastNote
                 }
-                let removedTitle = NoteTitleExtractor.title(for: tabs[idx].text, index: idx)
+                let removedTitle = tabs[idx].displayTitle(index: idx)
                 let removed = tabs.remove(at: idx)
                 if removed.id == activeTabID {
                     let nextIdx = min(idx, tabs.count - 1)

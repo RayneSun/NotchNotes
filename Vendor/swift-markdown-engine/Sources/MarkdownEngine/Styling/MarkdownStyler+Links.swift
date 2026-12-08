@@ -17,6 +17,7 @@ extension MarkdownStyler {
     static func styleAutoLinks(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         guard let detector = MarkdownStyler.linkDataDetector else { return attrs }
+        let explicitLinks = ctx.tokens.filter { [.link, .wikiLink, .imageEmbed].contains($0.kind) }
 
         // Scope to edited paragraphs when provided; avoids full-doc URL scan per keystroke.
         let rangesToScan: [NSRange]
@@ -33,7 +34,8 @@ extension MarkdownStyler {
             detector.enumerateMatches(in: ctx.text, options: [], range: range) { match, _, _ in
                 guard let match = match, let url = match.url else { return }
                 if MarkdownDetection.isInsideCodeBlock(range: match.range, codeTokens: ctx.codeTokens) { return }
-                attrs.append((match.range, [.link: url]))
+                if explicitLinks.contains(where: { NSIntersectionRange($0.range, match.range).length > 0 }) { return }
+                attrs.append((match.range, linkAttributes(for: url, in: ctx, isAutomatic: true)))
             }
         }
         return attrs
@@ -99,11 +101,7 @@ extension MarkdownStyler {
                             .foregroundColor: ctx.configuration.theme.link.withAlphaComponent(ctx.configuration.link.activeLinkAlpha)
                         ]))
                     } else {
-                        attrs.append((token.contentRange, [
-                            .link: url,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue,
-                            .foregroundColor: ctx.configuration.theme.link
-                        ]))
+                        attrs.append((token.contentRange, linkAttributes(for: url, in: ctx, isAutomatic: false)))
                     }
                 }
                 for m in token.markerRanges {
@@ -112,5 +110,14 @@ extension MarkdownStyler {
             }
         }
         return attrs
+    }
+
+    private static func linkAttributes(for url: URL, in ctx: StylingContext, isAutomatic: Bool) -> [NSAttributedString.Key: Any] {
+        let color = ctx.configuration.theme.link
+        if ctx.configuration.link.showsCapsules {
+            return [.link: url, .foregroundColor: color, .linkCapsuleBackground: color.withAlphaComponent(0.16)]
+        }
+        if isAutomatic { return [.link: url] }
+        return [.link: url, .underlineStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: color]
     }
 }

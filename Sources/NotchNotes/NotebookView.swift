@@ -105,6 +105,7 @@ struct NotebookView: View {
             VStack(spacing: editorSpacing) {
                 TabPagerControl(
                     store: store,
+                    workspaceState: workspaceState,
                     editorInteractionState: editorInteractionState,
                     availableWidth: tabControlWidth,
                     language: settingsStore.language
@@ -264,8 +265,6 @@ private struct SettingsMenu: View {
     @ObservedObject var workspaceState: NotebookWorkspaceState
     let currentExpandedSize: NSSize
     @State private var isHovering = false
-    @State private var cliAlertTitle = ""
-    @State private var cliAlertMessage: String?
 
     private var strings: AppStrings {
         settingsStore.strings
@@ -289,6 +288,15 @@ private struct SettingsMenu: View {
                             : mode.systemImage
                     )
                 }
+            }
+
+            Button {
+                settingsStore.setMenuBarIconHidden(!settingsStore.isMenuBarIconHidden)
+            } label: {
+                Label(
+                    settingsStore.isMenuBarIconHidden ? strings.showMenuBarIcon : strings.hideMenuBarIcon,
+                    systemImage: "menubar.rectangle"
+                )
             }
 
             Divider()
@@ -421,6 +429,9 @@ private struct SettingsMenu: View {
 
             Button {
                 settingsStore.toggleLaunchAtLogin()
+                SettingsDialogCoordinator.presentLaunchAtLoginError(
+                    in: settingsStore, workspaceState: workspaceState
+                )
             } label: {
                 Label(
                     strings.launchAtLogin,
@@ -466,62 +477,23 @@ private struct SettingsMenu: View {
         .pointingHandCursor()
         .help(strings.settings)
         .accessibilityLabel(strings.settings)
-        .background {
-            Color.clear
-                .alert(
-                    strings.couldNotUpdateLaunchAtLoginTitle,
-                    isPresented: Binding(
-                        get: { settingsStore.launchAtLoginErrorMessage != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                settingsStore.dismissLaunchAtLoginError()
-                            }
-                        }
-                    )
-                ) {
-                    if settingsStore.launchAtLoginNeedsApproval {
-                        Button(strings.openSystemSettings) {
-                            settingsStore.openLaunchAtLoginApprovalSettings()
-                        }
-                    }
-                    Button(strings.ok) {
-                        settingsStore.dismissLaunchAtLoginError()
-                    }
-                } message: {
-                    Text(settingsStore.launchAtLoginErrorMessage ?? "")
-                }
-        }
-        .background {
-            Color.clear
-                .alert(
-                    cliAlertTitle,
-                    isPresented: Binding(
-                        get: { cliAlertMessage != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                cliAlertMessage = nil
-                            }
-                        }
-                    )
-                ) {
-                    Button(strings.ok) {
-                        cliAlertMessage = nil
-                    }
-                } message: {
-                    Text(cliAlertMessage ?? "")
-                }
-        }
     }
 
     private func installCLICommand() {
         let strings = settingsStore.strings
         do {
             let result = try CLIInstaller.install()
-            cliAlertTitle = strings.cliInstalledTitle
-            cliAlertMessage = strings.cliInstallSuccessMessage(for: result)
+            SettingsDialogCoordinator.presentElevatedAlert(
+                style: .informational, title: strings.cliInstalledTitle,
+                message: strings.cliInstallSuccessMessage(for: result),
+                okTitle: strings.ok, workspaceState: workspaceState
+            )
         } catch {
-            cliAlertTitle = strings.couldNotInstallCLITitle
-            cliAlertMessage = strings.cliInstallErrorMessage(for: error)
+            SettingsDialogCoordinator.presentElevatedAlert(
+                style: .warning, title: strings.couldNotInstallCLITitle,
+                message: strings.cliInstallErrorMessage(for: error),
+                okTitle: strings.ok, workspaceState: workspaceState
+            )
         }
     }
 
@@ -530,8 +502,11 @@ private struct SettingsMenu: View {
         let prompt = AgentSkillSetup.installPrompt(isChinese: settingsStore.language == .chinese)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(prompt, forType: .string)
-        cliAlertTitle = strings.agentSkillPromptCopiedTitle
-        cliAlertMessage = strings.agentSkillPromptCopiedMessage
+        SettingsDialogCoordinator.presentElevatedAlert(
+            style: .informational, title: strings.agentSkillPromptCopiedTitle,
+            message: strings.agentSkillPromptCopiedMessage, okTitle: strings.ok,
+            workspaceState: workspaceState
+        )
     }
 
     private var selectedDisplayTitle: String {
@@ -547,171 +522,6 @@ private struct SettingsMenu: View {
         }
 
         return display.name
-    }
-}
-
-private struct KeepAwakeButton: View {
-    @ObservedObject var settingsStore: AppSettingsStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var steamBurstID = 0
-
-    var body: some View {
-        let strings = settingsStore.strings
-
-        Button {
-            settingsStore.toggleKeepAwake()
-        } label: {
-            ZStack {
-                Image(systemName: settingsStore.isKeepingAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
-
-                if steamBurstID > 0 {
-                    CoffeeSteamBurst()
-                        .id(steamBurstID)
-                        .offset(y: -12)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(width: 28, height: 28)
-            .overlay(alignment: .bottomTrailing) {
-                if settingsStore.isUsingExternalKeepAwake {
-                    Image(systemName: "link")
-                        .font(.system(size: 8, weight: .bold))
-                        .accessibilityHidden(true)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(KeepAwakeButtonStyle(isActive: settingsStore.isKeepingAwake))
-        .disabled(settingsStore.isChangingKeepAwake)
-        .help(helpText)
-        .accessibilityLabel(helpText)
-        .accessibilityValue(
-            settingsStore.isUsingExternalKeepAwake
-                ? strings.accessibilityExternalOn
-                : (settingsStore.isKeepingAwake ? strings.accessibilityOn : strings.accessibilityOff)
-        )
-        .onChange(of: settingsStore.isKeepingAwake) { oldValue, newValue in
-            if !oldValue, newValue, !reduceMotion {
-                steamBurstID += 1
-            }
-        }
-        .alert(
-            settingsStore.keepAwakeAlertTitle,
-            isPresented: Binding(
-                get: { settingsStore.keepAwakeErrorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        settingsStore.dismissKeepAwakeError(acknowledging: false)
-                    }
-                }
-            )
-        ) {
-            if settingsStore.keepAwakeNeedsApproval {
-                Button(strings.openSystemSettings) {
-                    settingsStore.openKeepAwakeApprovalSettings()
-                }
-            }
-            if settingsStore.cupRequiresRelaunch {
-                Button(strings.saveAndQuit) {
-                    settingsStore.dismissKeepAwakeError()
-                    NSApp.terminate(nil)
-                }
-            }
-            Button(strings.ok) {
-                settingsStore.dismissKeepAwakeError()
-            }
-        } message: {
-            Text(settingsStore.keepAwakeErrorMessage ?? "")
-        }
-    }
-
-    private var helpText: String {
-        let strings = settingsStore.strings
-        if settingsStore.isChangingKeepAwake {
-            return strings.changingKeepAwake
-        }
-        if settingsStore.isUsingExternalKeepAwake {
-            return strings.externalKeepAwakeHelp
-        }
-        return settingsStore.isKeepingAwake
-            ? strings.stopKeepingAwake
-            : strings.keepMacAwake
-    }
-}
-
-private struct CoffeeSteamBurst: View {
-    var body: some View {
-        HStack(spacing: 0.5) {
-            CoffeeSteamTrail(delay: 0, bend: -1.15, drift: -0.75, height: 10)
-            CoffeeSteamTrail(delay: 0.07, bend: 1.05, drift: 0.25, height: 12)
-            CoffeeSteamTrail(delay: 0.14, bend: -0.9, drift: 0.75, height: 9)
-        }
-        .frame(width: 18, height: 14, alignment: .bottom)
-    }
-}
-
-private struct CoffeeSteamTrail: View {
-    let delay: Double
-    let bend: CGFloat
-    let drift: CGFloat
-    let height: CGFloat
-
-    @State private var progress: CGFloat = 0
-    @State private var trailOpacity = 0.0
-
-    var body: some View {
-        CoffeeSteamCurve(bend: bend)
-            .trim(from: max(0, progress - 0.52), to: progress)
-            .stroke(
-                .white.opacity(0.94),
-                style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round)
-            )
-            .frame(width: 4.5, height: height)
-            .opacity(trailOpacity)
-            .offset(
-                x: drift * progress,
-                y: 4 - (10 * progress)
-            )
-            .task {
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        trailOpacity = 0.94
-                    }
-                    withAnimation(.easeOut(duration: 0.8)) {
-                        progress = 1
-                    }
-
-                    try await Task.sleep(for: .milliseconds(380))
-
-                    withAnimation(.easeIn(duration: 0.34)) {
-                        trailOpacity = 0
-                    }
-                } catch {
-                    trailOpacity = 0
-                }
-            }
-    }
-}
-
-private struct CoffeeSteamCurve: Shape {
-    let bend: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
-        path.addCurve(
-            to: CGPoint(x: rect.midX + bend, y: rect.midY),
-            control1: CGPoint(x: rect.midX - bend, y: rect.maxY * 0.82),
-            control2: CGPoint(x: rect.midX + (bend * 1.35), y: rect.maxY * 0.64)
-        )
-        path.addCurve(
-            to: CGPoint(x: rect.midX, y: rect.minY),
-            control1: CGPoint(x: rect.midX + (bend * 0.65), y: rect.maxY * 0.34),
-            control2: CGPoint(x: rect.midX - bend, y: rect.maxY * 0.18)
-        )
-        return path
     }
 }
 
@@ -787,9 +597,6 @@ struct MarkdownShortcutToolbar: View {
 
             Spacer(minLength: 0)
 
-            KeepAwakeButton(settingsStore: settingsStore)
-                .fixedSize()
-
             SettingsMenu(
                 store: store,
                 settingsStore: settingsStore,
@@ -833,6 +640,7 @@ struct MarkdownCommandLabel: View {
 
 struct TabPagerControl: View {
     @ObservedObject var store: NoteStore
+    @ObservedObject var workspaceState: NotebookWorkspaceState
     let editorInteractionState: EditorInteractionState
     let availableWidth: CGFloat
     var language: AppLanguage = .english
@@ -849,12 +657,43 @@ struct TabPagerControl: View {
                         ForEach(store.tabs) { tab in
                             let isSelected = tab.id == store.activeTabID
                             let title = store.title(for: tab.id, language: language)
+                            let application = workspaceState.bindingApplication
+                            let bindingOwner = application.flatMap { store.noteID(boundTo: $0.bundleIdentifier) }
+                            let movesBinding = bindingOwner != nil && bindingOwner != tab.id
                             NoteTabCapsuleView(
                                 title: title,
+                                titleBeingEdited: workspaceState.renamingNoteID == tab.id ? tab.customTitle ?? title : nil,
+                                applicationBundleIdentifier: tab.applicationBundleIdentifier,
+                                bindApplicationTitle: application.map {
+                                    movesBinding ? strings.moveNoteApplication($0.name) : strings.bindNoteApplication($0.name)
+                                } ?? strings.bindCurrentApplication,
+                                canBindApplication: application != nil && bindingOwner != tab.id,
                                 language: language,
                                 isSelected: isSelected,
                                 canClose: store.tabs.count > 1,
                                 canRestoreDeletedNote: store.canRestoreDeletedNote,
+                                onRename: {
+                                    workspaceState.renamingNoteID = tab.id
+                                },
+                                onRenameCommit: { value in
+                                    guard workspaceState.renamingNoteID == tab.id else { return }
+                                    workspaceState.renamingNoteID = nil
+                                    if tab.customTitle != nil || value != title {
+                                        store.setTitle(value, for: tab.id)
+                                    }
+                                },
+                                onRenameCancel: {
+                                    if workspaceState.renamingNoteID == tab.id {
+                                        workspaceState.renamingNoteID = nil
+                                    }
+                                },
+                                onBindApplication: {
+                                    guard let application, workspaceState.bindingApplication == application else { return }
+                                    store.bindApplication(
+                                        application.bundleIdentifier, to: tab.id, moveExistingBinding: movesBinding
+                                    )
+                                },
+                                onUnbindApplication: { store.bindApplication(nil, to: tab.id) },
                                 onSelect: {
                                     rememberCurrentSelection()
                                     withAnimation(tabSwitchAnimation) {
@@ -933,44 +772,62 @@ struct TabPagerControl: View {
 
 private struct NoteTabCapsuleView: View {
     let title: String
+    let titleBeingEdited: String?
+    let applicationBundleIdentifier: String?
+    let bindApplicationTitle: String
+    let canBindApplication: Bool
     let language: AppLanguage
     let isSelected: Bool
     let canClose: Bool
     let canRestoreDeletedNote: Bool
+    let onRename: () -> Void
+    let onRenameCommit: (String) -> Void
+    let onRenameCancel: () -> Void
+    let onBindApplication: () -> Void
+    let onUnbindApplication: () -> Void
     let onSelect: () -> Void
     let onClose: () -> Void
     let onRestoreDeleted: () -> Void
 
     @State private var isHovering = false
     @State private var isHoveringClose = false
+    @State private var applicationIcon: NSImage?
 
     private var strings: AppStrings {
         AppStrings(language: language)
     }
 
     private var showsCloseButton: Bool {
-        canClose && (isHovering || isSelected)
+        titleBeingEdited == nil && canClose && (isHovering || isSelected)
     }
 
     var body: some View {
         HStack(spacing: 2) {
-            Button(action: onSelect) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(.white.opacity(titleOpacity))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, 10)
-                    .padding(.trailing, showsCloseButton ? 2 : 10)
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
+            if let titleBeingEdited {
+                capsuleLabel {
+                    InlineNoteTitleField(
+                        title: titleBeingEdited, label: strings.renameNote, help: strings.noteTitleHelp,
+                        onCommit: onRenameCommit, onCancel: onRenameCancel
+                    )
+                    .frame(width: 104, height: 16)
+                }
+            } else {
+                Button(action: onSelect) {
+                    capsuleLabel {
+                        Text(title)
+                            .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture(count: 2).onEnded { onRename() })
+                .accessibilityLabel(
+                    isSelected
+                        ? strings.currentNoteAccessibility(title)
+                        : strings.openNoteAccessibility(title)
+                )
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                isSelected
-                    ? strings.currentNoteAccessibility(title)
-                    : strings.openNoteAccessibility(title)
-            )
 
             if showsCloseButton {
                 Button(action: onClose) {
@@ -993,7 +850,7 @@ private struct NoteTabCapsuleView: View {
                 .accessibilityLabel(strings.deleteNoteAccessibility(title))
             }
         }
-        .frame(maxWidth: 132)
+        .frame(maxWidth: 150)
         .frame(height: 26)
         .background(
             Capsule(style: .continuous)
@@ -1011,9 +868,30 @@ private struct NoteTabCapsuleView: View {
                 isHoveringClose = false
             }
         }
-        .pointingHandCursor()
-        .help(title)
+        .pointingHandCursor(isEnabled: titleBeingEdited == nil)
+        .help(titleBeingEdited == nil ? title : strings.noteTitleHelp)
+        .task(id: applicationBundleIdentifier) {
+            let workspace = NSWorkspace.shared
+            applicationIcon = applicationBundleIdentifier
+                .flatMap { workspace.urlForApplication(withBundleIdentifier: $0) }
+                .map { workspace.icon(forFile: $0.path) }
+        }
         .contextMenu {
+            Button(action: onRename) {
+                Label(strings.renameNote, systemImage: "pencil")
+            }
+            .disabled(titleBeingEdited != nil)
+            Button(action: onBindApplication) {
+                Label(bindApplicationTitle, systemImage: "app")
+            }
+            .disabled(!canBindApplication)
+            if applicationBundleIdentifier != nil {
+                Button(action: onUnbindApplication) {
+                    Label(strings.unbindNoteApplication, systemImage: "link.badge.minus")
+                }
+            }
+            Divider()
+
             Button(role: .destructive) {
                 onClose()
             } label: {
@@ -1029,6 +907,29 @@ private struct NoteTabCapsuleView: View {
                 }
             }
         }
+    }
+
+    private func capsuleLabel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 5) {
+            Group {
+                if let applicationIcon, applicationBundleIdentifier != nil {
+                    Image(nsImage: applicationIcon)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10, weight: .medium))
+                }
+            }
+            .frame(width: 13, height: 13)
+            .accessibilityHidden(true)
+            content()
+        }
+        .foregroundStyle(.white.opacity(titleOpacity))
+        .padding(.leading, 8)
+        .padding(.trailing, showsCloseButton ? 2 : 10)
+        .frame(height: 26)
+        .contentShape(Rectangle())
     }
 
     private var titleOpacity: CGFloat {
@@ -1100,22 +1001,30 @@ struct MarkdownNoteEditor: View {
     let editorSize: CGSize
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
+    @State private var codeBlocks: [CodeBlockSelection] = []
 
     var body: some View {
+        let noteID = store.activeTabID
         ZStack(alignment: .topLeading) {
             NativeTextViewWrapper(
                 text: Binding(
-                    get: { store.text },
-                    set: { store.updateText($0) }
+                    get: { store.tabs.first(where: { $0.id == noteID })?.text ?? "" },
+                    set: { _ = store.updateText($0, for: noteID) }
                 ),
                 isWikiLinkActive: $isWikiLinkActive,
                 pendingInlineReplacement: $pendingInlineReplacement,
                 configuration: configuration,
                 fontName: "SF Pro",
                 fontSize: 15,
-                documentId: store.activeTabID.uuidString,
+                documentId: noteID.uuidString,
                 isEditable: true,
                 onPasteImage: savePastedImage,
+                onCodeBlockSelectionChange: { blocks in
+                    DispatchQueue.main.async {
+                        guard store.activeTabID == noteID, codeBlocks != blocks else { return }
+                        codeBlocks = blocks
+                    }
+                },
                 onCommandSelector: handleCommandSelector,
                 onResignFirstResponder: {
                     editorInteractionState.handleEditorDidResignFirstResponder()
@@ -1123,6 +1032,17 @@ struct MarkdownNoteEditor: View {
             )
             .background {
                 EditorFocusBinder(state: editorInteractionState)
+            }
+
+            ForEach(codeBlocks.filter { $0.rect.minY >= 0 && $0.rect.minY < editorSize.height }) { block in
+                CodeBlockButton(
+                    selection: block, topInset: 1, trailingInset: 6,
+                    copyLabel: AppStrings(language: language).copyCode
+                ) {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(block.code, forType: .string)
+                }
             }
 
             if store.text.isEmpty {
@@ -1134,6 +1054,8 @@ struct MarkdownNoteEditor: View {
                     .allowsHitTesting(false)
             }
         }
+        .clipped()
+        .onChange(of: noteID) { codeBlocks = [] }
     }
 
     private func handleCommandSelector(_ selector: Selector) -> Bool {
@@ -1182,6 +1104,11 @@ struct MarkdownNoteEditor: View {
             theme: theme,
             services: services,
             locale: language == .chinese ? .chinese : .english,
+            codeBlock: CodeBlockStyle(
+                fontSizeScale: 0.9, paragraphSpacing: 4, horizontalIndent: 12,
+                backgroundColor: NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.17, alpha: 1),
+                showsFencesOnlyAtCaret: true
+            ),
             lists: ListStyle(indentPerLevel: 18, extraLineHeight: 1),
             headings: HeadingStyle(
                 fontMultipliers: [1.45, 1.26, 1.12, 1.0, 0.94, 0.88],
@@ -1192,6 +1119,7 @@ struct MarkdownNoteEditor: View {
                 paragraphSpacing: 6,
                 imageGap: 6
             ),
+            link: LinkStyle(showsCapsules: true),
             overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
             dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
             scrollers: .vertical,
@@ -1272,24 +1200,6 @@ struct TabIconButtonStyle: ButtonStyle {
             strokeOpacity: 0,
             foregroundOpacity: 0.72,
             pressedForegroundOpacity: 0.48
-        )
-    }
-}
-
-struct KeepAwakeButtonStyle: ButtonStyle {
-    let isActive: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        RoundedHoverButtonBody(
-            configuration: configuration,
-            font: .system(size: 12, weight: .semibold),
-            normalOpacity: isActive ? 0.12 : 0,
-            hoverOpacity: isActive ? 0.16 : 0,
-            pressedOpacity: isActive ? 0.19 : 0,
-            strokeOpacity: isActive ? 0.14 : 0,
-            foregroundOpacity: isActive ? 0.94 : 0.76,
-            hoverForegroundOpacity: isActive ? 1 : 0.88,
-            pressedForegroundOpacity: 0.62
         )
     }
 }

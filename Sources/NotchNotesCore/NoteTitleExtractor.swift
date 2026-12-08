@@ -20,22 +20,7 @@ public enum NoteTitleExtractor {
     )
 
     public static func title(for text: String, index: Int, untitledPrefix: String = "Untitled") -> String {
-        let contentLines = nonFencedLines(in: text)
-
-        for line in contentLines {
-            if let heading = extractATXHeading(from: line), !heading.isEmpty {
-                return truncate(heading)
-            }
-        }
-
-        for line in contentLines {
-            let candidate = extractFallbackTitle(from: line)
-            if !candidate.isEmpty {
-                return truncate(candidate)
-            }
-        }
-
-        return "\(untitledPrefix) \(index + 1)"
+        firstContentTitle(in: text).map(truncate) ?? "\(untitledPrefix) \(index + 1)"
     }
 
     private static func truncate(_ title: String) -> String {
@@ -43,8 +28,7 @@ public enum NoteTitleExtractor {
         return String(title.prefix(maximumLength - 1)) + "…"
     }
 
-    private static func nonFencedLines(in text: String) -> [Substring] {
-        var result: [Substring] = []
+    private static func firstContentTitle(in text: String) -> String? {
         var activeFence: (character: Character, length: Int)?
         var lineStart = text.startIndex
 
@@ -60,14 +44,15 @@ public enum NoteTitleExtractor {
             } else if let openedFence = parseOpeningFence(trimmedLeading) {
                 activeFence = openedFence
             } else {
-                result.append(rawLine)
+                let candidate = extractFallbackTitle(from: rawLine)
+                if !candidate.isEmpty { return candidate }
             }
 
             guard lineEnd < text.endIndex else { break }
             lineStart = text.index(after: lineEnd)
         }
 
-        return result
+        return nil
     }
 
     private static func parseOpeningFence(_ trimmedLeading: Substring) -> (character: Character, length: Int)? {

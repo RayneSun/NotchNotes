@@ -143,7 +143,7 @@ public enum CLIInstaller {
 
 public enum AgentSkillSetup {
     public static let skillName = "notch-notes"
-    public static let fallbackSkillURLString = "https://raw.githubusercontent.com/oil-oil/NotchNotes/main/Skills/notch-notes/SKILL.md"
+    public static let fallbackSkillURLString = "https://raw.githubusercontent.com/RayneSun/NotchNotes/main/Skills/notch-notes/SKILL.md"
 
     public static func bundledSkillURL(bundleURL: URL = Bundle.main.bundleURL) -> URL {
         bundleURL

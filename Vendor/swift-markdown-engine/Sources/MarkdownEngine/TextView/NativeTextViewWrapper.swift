@@ -148,6 +148,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.minOverscrollPoints = configuration.overscroll.minPoints
         context.coordinator.configuration = configuration
         textView.insertionPointColor = configuration.theme.bodyText
+        if configuration.link.showsCapsules {
+            textView.linkTextAttributes = [:]
+        }
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.isRichText = true
@@ -241,6 +244,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.viewportObservers = [frameObserver, boundsObserver]
         scrollView.scrollerStyle = .overlay
         scrollView.verticalScroller?.controlSize = .small
+        context.coordinator.updateCodeBlockSelection(textView: textView)
         return scrollView
     }
 
@@ -248,6 +252,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         guard let textView = nsView.documentView as? NSTextView else { return }
         context.coordinator.onCommandSelector = onCommandSelector
         context.coordinator.onResignFirstResponder = onResignFirstResponder
+        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
 
         let isNodeSwitch = context.coordinator.documentId != documentId
         let restoredScrollY: CGFloat? = {
@@ -379,7 +384,6 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
-        context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         context.coordinator.didInitialFormatting = true
     }
 

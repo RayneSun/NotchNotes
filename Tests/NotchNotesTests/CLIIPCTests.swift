@@ -20,7 +20,7 @@ final class CLIIPCTests: XCTestCase {
         let added = await env.runCLI(["add", "--text", "Intro line\n## Second Header\nTODO: ship ipc", "--json"])
         XCTAssertEqual(added.exitCode, 0, added.stderr)
         let addedDetail = try JSONDecoder().decode(NoteDetailPayload.self, from: Data(added.stdout.utf8))
-        XCTAssertEqual(addedDetail.title, "Second Header")
+        XCTAssertEqual(addedDetail.title, "Intro line")
         XCTAssertFalse(addedDetail.isActive)
 
         // Pipe via --stdin with --select
@@ -38,7 +38,7 @@ final class CLIIPCTests: XCTestCase {
         let listed = await env.runCLI(["list", "--json"])
         XCTAssertEqual(listed.exitCode, 0)
         let summaries = try JSONDecoder().decode([NoteSummaryPayload].self, from: Data(listed.stdout.utf8))
-        XCTAssertEqual(summaries.map(\.title), ["Initial Note", "Second Header", "Third Tab"])
+        XCTAssertEqual(summaries.map(\.title), ["Initial Note", "Intro line", "Third Tab"])
         XCTAssertEqual(summaries.map(\.isActive), [false, false, true])
 
         // Append with automatic newline vs --no-newline
@@ -47,7 +47,7 @@ final class CLIIPCTests: XCTestCase {
         let appendedDetail = try JSONDecoder().decode(NoteDetailPayload.self, from: Data(appended.stdout.utf8))
         XCTAssertTrue(appendedDetail.text.hasSuffix("TODO: ship ipc\nExtra TODO line"))
 
-        let appendedInline = await env.runCLI(["append", "Second", "--text", "!", "--no-newline", "--json"])
+        let appendedInline = await env.runCLI(["append", "Intro", "--text", "!", "--no-newline", "--json"])
         XCTAssertEqual(appendedInline.exitCode, 0, appendedInline.stderr)
         let inlineDetail = try JSONDecoder().decode(NoteDetailPayload.self, from: Data(appendedInline.stdout.utf8))
         XCTAssertTrue(inlineDetail.text.hasSuffix("Extra TODO line!"))
@@ -70,7 +70,7 @@ final class CLIIPCTests: XCTestCase {
         let matches = try JSONDecoder().decode([SearchMatchPayload].self, from: Data(searched.stdout.utf8))
         XCTAssertEqual(matches.count, 2)
         XCTAssertEqual(matches.map(\.line), [3, 4])
-        XCTAssertEqual(matches[0].title, "Second Header")
+        XCTAssertEqual(matches[0].title, "Intro line")
 
         // Update & delete, plus guard against deleting the last remaining note
         let updated = await env.runCLI(["update", "1", "--text", "# Updated First\nFresh content", "--json"])

@@ -402,10 +402,12 @@ extension MarkdownStyler {
 
     static func styleIncompleteLinkBrackets(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
+        let imageTokens = ctx.tokens.filter { $0.kind == .imageEmbed }
         for regex in MarkdownStyler.incompleteLinkRegexes {
             for match in regex.matches(in: ctx.text, options: [], range: ctx.fullRange) {
                 let matchRange = match.range
                 if MarkdownDetection.isInsideCodeBlock(range: matchRange, codeTokens: ctx.codeTokens) { continue }
+                if imageTokens.contains(where: { NSIntersectionRange($0.range, matchRange).length > 0 }) { continue }
                 let substring = ctx.nsText.substring(with: matchRange)
                 for (i, char) in substring.enumerated() {
                     let location = matchRange.location + i

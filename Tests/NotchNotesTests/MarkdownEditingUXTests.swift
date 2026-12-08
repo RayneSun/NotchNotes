@@ -4,6 +4,14 @@ import SwiftUI
 import XCTest
 @testable import NotchNotes
 
+private struct PasteTestImageProvider: EmbeddedImageProvider {
+    func image(for reference: EmbeddedImageRequest) -> NSImage? {
+        NSImage(size: NSSize(width: 120, height: 60))
+    }
+
+    func fingerprint() -> AnyHashable { "paste-test-image" }
+}
+
 @MainActor
 final class MarkdownEditingUXTests: XCTestCase {
 
@@ -128,7 +136,97 @@ final class MarkdownEditingUXTests: XCTestCase {
         assertAllDisabled()
     }
 
+    func testPastedImageRendersImmediatelyAndPlacesCaretOnNextLine() throws {
+        _ = NSApplication.shared
+        let embed = "![[pasted-image|12345678-1234-1234-1234-123456789ABC]]"
+        let configuration = MarkdownEditorConfiguration(
+            services: MarkdownEditorServices(images: PasteTestImageProvider())
+        )
+        let cases = [
+            ("", 0, "", "\n", ""),
+            ("above\r\nbelow", 5, "above\n", "\r\n", "below")
+        ]
+
+        for (original, pasteLocation, prefix, separator, followingText) in cases {
+            let (scrollView, textView, coordinator) = makeWrappedEditor(original, configuration: configuration)
+            let editor = try XCTUnwrap(textView as? NativeTextView)
+            editor.setSelectedRange(NSRange(location: pasteLocation, length: 0))
+            editor.onPasteImage = { _ in embed }
+            editor.paste(nil)
+
+            let textBeforeCaret = prefix + embed + separator
+            XCTAssertEqual(editor.string, textBeforeCaret + followingText)
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: textBeforeCaret.utf16.count, length: 0))
+            let storage = try XCTUnwrap(editor.textStorage)
+            let source = NSRange(location: prefix.utf16.count, length: embed.utf16.count)
+            storage.enumerateAttribute(.foregroundColor, in: source) { color, _, _ in
+                XCTAssertEqual((color as? NSColor)?.alphaComponent, 0)
+            }
+            XCTAssertNotNil(storage.attribute(.latexImage, at: source.location + 3, effectiveRange: nil))
+            withExtendedLifetime((scrollView, coordinator)) {}
+        }
+    }
+
+    func testTrailingNewlineEndsImageParagraphAtDocumentEnd() throws {
+        let embed = "![[image]]"
+        let token = try XCTUnwrap(MarkdownTokenizer.parseTokens(in: embed).first { $0.kind == .imageEmbed })
+        let text = (embed + "\n") as NSString
+
+        XCTAssertTrue(token.containsSelectionOrStandaloneParagraph(embed.utf16.count, in: embed as NSString))
+        XCTAssertFalse(token.containsSelectionOrStandaloneParagraph(text.length, in: text))
+    }
+
     // MARK: - 4. Blockquote Rendering & Continuation
+
+    func testLinkCapsulesCoverTheLabelAndBareURLButNotTheHiddenTargetOrCode() {
+        let document = "Open [Apple](https://apple.com) https://example.org `https://example.net`"
+        let configuration = MarkdownEditorConfiguration(link: LinkStyle(showsCapsules: true))
+        let (_, textView, _) = makeWrappedEditor(document, configuration: configuration)
+        let text = document as NSString
+        let storage = textView.textStorage
+        for label in ["Apple", "https://example.org"] {
+            let location = text.range(of: label).location
+            XCTAssertNotNil(storage?.attribute(.linkCapsuleBackground, at: location, effectiveRange: nil))
+            XCTAssertNotNil(storage?.attribute(.link, at: location, effectiveRange: nil))
+        }
+        for label in ["https://apple.com", "https://example.net"] {
+            let location = text.range(of: label).location
+            XCTAssertNil(storage?.attribute(.linkCapsuleBackground, at: location, effectiveRange: nil))
+        }
+        XCTAssertEqual(textView.string, document)
+    }
+
+    func testEmptyFencedBlockGetsBackgroundWhileTheCaretIsInsideIt() {
+        let document = "```swift\n\n```"
+        let tokens = MarkdownTokenizer.parseTokens(in: document)
+        let color = NSColor(white: 0.14, alpha: 1)
+        let styles = MarkdownStyler.styleAttributes(
+            text: document, fontName: "Menlo", fontSize: 15,
+            caretLocation: 9, activeTokenIndices: [0], precomputedTokens: tokens,
+            configuration: MarkdownEditorConfiguration(
+                codeBlock: CodeBlockStyle(backgroundColor: color, showsFencesOnlyAtCaret: true)
+            )
+        )
+        XCTAssertTrue(styles.contains { $0.1[.fencedCodeBackground] as? NSColor == color })
+        XCTAssertTrue(styles.contains { $0.1[.fencedCodeStart] as? Bool == true })
+        XCTAssertTrue(styles.contains { $0.1[.fencedCodeEnd] as? Bool == true })
+        XCTAssertTrue(styles.contains { $0.1[.fencedCodeStart] != nil && $0.1[.foregroundColor] as? NSColor == .clear })
+    }
+
+    func testCodeFenceVisibilityUpdatesAsCaretMovesWithinTheSameBlock() throws {
+        let document = "```swift\nprint(1)\n```"
+        let configuration = MarkdownEditorConfiguration(codeBlock: CodeBlockStyle(showsFencesOnlyAtCaret: true))
+        let (scrollView, textView, coordinator) = makeWrappedEditor(document, configuration: configuration)
+        let storage = try XCTUnwrap(textView.textStorage)
+
+        for (location, showsFence) in [(1, true), (10, false), (1, true)] {
+            textView.setSelectedRange(NSRange(location: location, length: 0))
+            coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+            let color = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+            XCTAssertEqual(color.alphaComponent > 0, showsFence)
+        }
+        withExtendedLifetime(scrollView) {}
+    }
 
     func testBlockquoteStylingAppliesMutedMarkerSoftForegroundAndIndentOutsideCodeBlocks() {
         let theme = MarkdownEditorTheme(

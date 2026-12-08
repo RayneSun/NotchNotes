@@ -7,19 +7,30 @@ public struct NoteTab: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var selectionLocation: Int?
     public var selectionLength: Int?
+    public var customTitle: String?
+    public var applicationBundleIdentifier: String?
 
     public init(
         id: UUID = UUID(),
         text: String = "",
         createdAt: Date = Date(),
         selectionLocation: Int? = 0,
-        selectionLength: Int? = 0
+        selectionLength: Int? = 0,
+        customTitle: String? = nil,
+        applicationBundleIdentifier: String? = nil
     ) {
         self.id = id
         self.text = text
         self.createdAt = createdAt
         self.selectionLocation = selectionLocation
         self.selectionLength = selectionLength
+        self.customTitle = customTitle
+        self.applicationBundleIdentifier = applicationBundleIdentifier
+    }
+
+    public func displayTitle(index: Int, untitledPrefix: String = "Untitled") -> String {
+        if let customTitle, !customTitle.isEmpty { return customTitle }
+        return NoteTitleExtractor.title(for: text, index: index, untitledPrefix: untitledPrefix)
     }
 }
 
@@ -151,7 +162,7 @@ public enum NoteTargetMatcher {
                 return oneBased - 1
             }
             let titles = tabs.enumerated().map { idx, tab in
-                NoteTitleExtractor.title(for: tab.text, index: idx)
+                tab.displayTitle(index: idx)
             }
             let exactNumericMatches = titles.enumerated().filter { $0.element == rawTarget }.map(\.offset)
             if exactNumericMatches.count == 1 {
@@ -166,7 +177,7 @@ public enum NoteTargetMatcher {
         }
 
         let titles = tabs.enumerated().map { idx, tab in
-            NoteTitleExtractor.title(for: tab.text, index: idx)
+            tab.displayTitle(index: idx)
         }
 
         let exactCaseMatches = titles.enumerated().filter { $0.element == rawTarget }.map(\.offset)

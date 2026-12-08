@@ -2,12 +2,19 @@ import Combine
 import Foundation
 @_exported import NotchNotesCore
 
+struct NoteBindingApplication: Equatable {
+    let bundleIdentifier: String
+    let name: String
+}
+
 @MainActor
 final class NotebookWorkspaceState: ObservableObject {
     @Published var isShelfDropTargeted = false
     @Published var isDraggingShelfItem = false
     @Published var isPreviewingShelfItem = false
     @Published var isPresentingModalPanel = false
+    @Published var renamingNoteID: UUID?
+    @Published var bindingApplication: NoteBindingApplication?
 }
 
 @MainActor

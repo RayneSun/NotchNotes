@@ -185,15 +185,21 @@ public struct CodeBlockStyle: Sendable {
     public var paragraphSpacing: CGFloat
     /// Left/right indent (in points) so code blocks don't run into the gutter.
     public var horizontalIndent: CGFloat
+    public var backgroundColor: NSColor?
+    public var showsFencesOnlyAtCaret: Bool
 
     public init(
         fontSizeScale: CGFloat = 0.85,
         paragraphSpacing: CGFloat = 2.0,
-        horizontalIndent: CGFloat = 12.0
+        horizontalIndent: CGFloat = 12.0,
+        backgroundColor: NSColor? = nil,
+        showsFencesOnlyAtCaret: Bool = false
     ) {
         self.fontSizeScale = fontSizeScale
         self.paragraphSpacing = paragraphSpacing
         self.horizontalIndent = horizontalIndent
+        self.backgroundColor = backgroundColor
+        self.showsFencesOnlyAtCaret = showsFencesOnlyAtCaret
     }
 
     public static let `default` = CodeBlockStyle()
@@ -388,10 +394,12 @@ public struct LinkStyle: Sendable {
     /// Foreground alpha applied to "incomplete" link content (e.g. `[text]`
     /// without a target).
     public var incompleteLinkAlpha: CGFloat
+    public var showsCapsules: Bool
 
-    public init(activeLinkAlpha: CGFloat = 0.55, incompleteLinkAlpha: CGFloat = 0.7) {
+    public init(activeLinkAlpha: CGFloat = 0.55, incompleteLinkAlpha: CGFloat = 0.7, showsCapsules: Bool = false) {
         self.activeLinkAlpha = activeLinkAlpha
         self.incompleteLinkAlpha = incompleteLinkAlpha
+        self.showsCapsules = showsCapsules
     }
 
     public static let `default` = LinkStyle()

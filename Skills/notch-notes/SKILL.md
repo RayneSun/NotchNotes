@@ -62,11 +62,13 @@ cat summary.md | "$NOTCH_NOTES_BIN" add --stdin --select --json
 printf '%s\n' "-Done" | "$NOTCH_NOTES_BIN" append --active --stdin --json
 
 # Replace full content of a specific note (read via `get` first!)
-"$NOTCH_NOTES_BIN" update "<uuid>" --text $'# Updated Title\nNew body' --json
+"$NOTCH_NOTES_BIN" update "<uuid>" --text $'# Heading\nNew body' --json
 
 # Delete a specific note tab (cannot delete when only 1 tab remains)
 "$NOTCH_NOTES_BIN" delete "<uuid>" --json
 ```
+
+Title lookup uses each note's displayed title. Replacing the body preserves a title set manually in the app.
 
 ### File Shelf & Notch Drawer
 

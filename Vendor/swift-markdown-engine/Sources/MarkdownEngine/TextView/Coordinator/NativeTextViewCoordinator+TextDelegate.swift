@@ -144,7 +144,7 @@ extension NativeTextViewCoordinator {
         ))
 
         restyleTextView(tv, paragraphCandidates: effectiveParagraphCandidates, tokens: tokens)
-        updateCodeBlockSelection(textView: tv, tokens: tokens)
+        updateCodeBlockSelection(textView: tv)
         if wtActive {
             previousActiveTokenIndices = activeTokenIndices
             return
@@ -215,9 +215,15 @@ extension NativeTextViewCoordinator {
 
         let shouldSkipSelectionRestyle = pendingEditedRange != nil
         let tokensChanged = activeTokenIndices != prevActive
+        let fenceVisibilityChanged = configuration.codeBlock.showsFencesOnlyAtCaret && activeTokenIndices.contains { index in
+            guard let previousCaretLocation, tokens[index].kind == .codeBlock else { return false }
+            return tokens[index].markerRanges.contains { range in
+                NSLocationInRange(caretLoc, range) != NSLocationInRange(previousCaretLocation, range)
+            }
+        }
         if shouldSkipSelectionRestyle {
             // textDidChange performs the pending restyle for this edit cycle.
-        } else if tokensChanged {
+        } else if tokensChanged || fenceVisibilityChanged {
             restyleTextView(tv, paragraphCandidates: paragraphCandidates, tokens: tokens)
         }
 
@@ -300,7 +306,7 @@ extension NativeTextViewCoordinator {
         self.previousCaretLocation = caretLoc
 
         // Track code blocks for button overlay (reuse tokens)
-        updateCodeBlockSelection(textView: tv, tokens: tokens)
+        updateCodeBlockSelection(textView: tv)
     }
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {

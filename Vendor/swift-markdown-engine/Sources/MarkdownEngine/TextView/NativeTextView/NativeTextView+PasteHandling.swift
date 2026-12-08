@@ -46,18 +46,24 @@ extension NativeTextView {
     }
 
     private func insertBlockEmbed(_ embed: String) {
-        let sel = selectedRange()
-        let nsText = string as NSString
-        var prefix = ""
-        var suffix = ""
-        if sel.location > 0, nsText.character(at: sel.location - 1) != 0x0A {
-            prefix = "\n"
+        var replacementRange = selectedRange()
+        let text = string as NSString
+        let start = NSRange(location: replacementRange.location, length: 0)
+        let prefix = text.paragraphRange(for: start).location == start.location ? "" : "\n"
+
+        let insertionEnd = NSMaxRange(replacementRange)
+        var paragraphEnd = 0
+        var contentEnd = 0
+        text.getParagraphStart(nil, end: &paragraphEnd, contentsEnd: &contentEnd,
+                               for: NSRange(location: insertionEnd, length: 0))
+        var suffix = "\n"
+        if insertionEnd == contentEnd, paragraphEnd > contentEnd {
+            // Reuse the existing separator and leave the caret after it.
+            let separator = NSRange(location: contentEnd, length: paragraphEnd - contentEnd)
+            suffix = text.substring(with: separator)
+            replacementRange.length += separator.length
         }
-        let afterLocation = sel.location + sel.length
-        if afterLocation < nsText.length, nsText.character(at: afterLocation) != 0x0A {
-            suffix = "\n"
-        }
-        insertText(prefix + embed + suffix, replacementRange: sel)
+        insertText(prefix + embed + suffix, replacementRange: replacementRange)
     }
 
     /// Reads the textual content of a pasted markdown/text file URL — the

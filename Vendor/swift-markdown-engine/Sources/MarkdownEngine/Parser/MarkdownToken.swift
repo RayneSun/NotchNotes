@@ -51,18 +51,15 @@ extension MarkdownToken {
     }
 
     func containsSelectionOrStandaloneParagraph(_ selectionLocation: Int, in text: NSString) -> Bool {
-        let start = range.location
-        let end = NSMaxRange(range) - 1
-        if selectionLocation >= start && selectionLocation <= end {
+        if NSLocationInRange(selectionLocation, range) {
             return true
         }
 
-        guard let paragraphRange = standaloneParagraphRange(in: text) else {
+        guard (0...text.length).contains(selectionLocation),
+              let paragraphRange = standaloneParagraphRange(in: text) else {
             return false
         }
-        let paragraphEnd = NSMaxRange(paragraphRange)
-        let isAtLastParagraphEnd = selectionLocation == text.length && paragraphEnd == text.length
-        return (selectionLocation >= paragraphRange.location && selectionLocation < paragraphEnd)
-            || isAtLastParagraphEnd
+        let selectionParagraph = text.paragraphRange(for: NSRange(location: selectionLocation, length: 0))
+        return selectionParagraph.location == paragraphRange.location
     }
 }

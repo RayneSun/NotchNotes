@@ -67,7 +67,6 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
 
-    var cachedCodeBlockTokens: [(index: Int, token: MarkdownToken)] = []
     var cachedParsedText: String?
     var cachedParsedDocument: ParsedDocument?
     // Skip spellcheck property setters when the state wouldn't change.
@@ -76,6 +75,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     struct ParsedDocument {
         let tokens: [MarkdownToken]
         let codeTokens: [MarkdownToken]
+        let fencedCodeTokens: [(index: Int, token: MarkdownToken)]
         let latexTokens: [MarkdownToken]
         let blockLatexTokens: [MarkdownToken]
         let wikiLinkTokens: [MarkdownToken]

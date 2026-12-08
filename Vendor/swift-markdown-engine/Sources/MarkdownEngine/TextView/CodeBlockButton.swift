@@ -14,7 +14,7 @@ import SwiftUI
 /// Delivered to embedders through
 /// ``NativeTextViewWrapper/onCodeBlockSelectionChange`` so they can overlay
 /// a copy button (see ``CodeBlockButton``) at the right place.
-public struct CodeBlockSelection: Identifiable, Sendable {
+public struct CodeBlockSelection: Identifiable, Equatable, Sendable {
     /// Index of the source token, stable for as long as the block exists.
     public let id: Int
     /// Frame of the rendered code block in the text view's coordinate space.
@@ -50,6 +50,7 @@ public struct CodeBlockButton: View {
     /// values let it overflow into a parent's gutter (the legacy Nodes
     /// look).
     public let trailingInset: CGFloat
+    public let copyLabel: String
     /// Closure invoked when the user clicks the button.
     public let onCopy: () -> Void
 
@@ -57,11 +58,13 @@ public struct CodeBlockButton: View {
         selection: CodeBlockSelection,
         topInset: CGFloat = 6,
         trailingInset: CGFloat = 8,
+        copyLabel: String = "Copy Code",
         onCopy: @escaping () -> Void
     ) {
         self.selection = selection
         self.topInset = topInset
         self.trailingInset = trailingInset
+        self.copyLabel = copyLabel
         self.onCopy = onCopy
     }
 
@@ -87,6 +90,8 @@ public struct CodeBlockButton: View {
                     .cornerRadius(6)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(copyLabel)
+                .help(copyLabel)
                 .padding(.top, topInset)
                 .padding(.trailing, trailingInset)
             }

@@ -4,10 +4,6 @@ import NotchNotesCore
 
 @MainActor
 enum SettingsDialogCoordinator {
-    private static let modalWindowLevel = NSWindow.Level(
-        rawValue: NSWindow.Level.statusBar.rawValue + 1
-    )
-
     static func revealStorageLocation(in store: NoteStore) {
         store.flush(waitForDisk: true)
         let fileManager = FileManager.default
@@ -39,10 +35,7 @@ enum SettingsDialogCoordinator {
             panel.directoryURL = store.storageDirectoryURL
             panel.prompt = strings.chooseStorageFolderPrompt
             panel.message = strings.chooseStorageFolderMessage
-            panel.level = modalWindowLevel
-
-            NSApp.activate(ignoringOtherApps: true)
-            guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            guard runDialog(panel, present: panel.runModal) == .OK, let selectedURL = panel.url else {
                 return
             }
 
@@ -106,11 +99,9 @@ enum SettingsDialogCoordinator {
                 heightField: heightField
             )
             alert.accessoryView = accessoryView
-            alert.window.level = modalWindowLevel
             alert.window.initialFirstResponder = widthField
 
-            NSApp.activate(ignoringOtherApps: true)
-            let response = alert.runModal()
+            let response = runAlert(alert)
             guard response == .alertFirstButtonReturn else { return }
 
             guard let parsedSize = DrawerSizePreference.parseCustomSize(
@@ -167,29 +158,96 @@ enum SettingsDialogCoordinator {
         }
     }
 
-    private static func presentElevatedAlert(
+    static func presentElevatedAlert(
         style: NSAlert.Style,
         title: String,
         message: String,
-        okTitle: String
+        okTitle: String,
+        workspaceState: NotebookWorkspaceState? = nil
     ) {
         let alert = NSAlert()
         alert.alertStyle = style
         alert.messageText = title
         alert.informativeText = message
         alert.addButton(withTitle: okTitle)
-        alert.window.level = modalWindowLevel
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        runAlert(alert, workspaceState: workspaceState)
     }
 
-    private static func withModalPresentation(
-        workspaceState: NotebookWorkspaceState?,
-        body: () -> Void
+    static func presentLaunchAtLoginError(
+        in settingsStore: AppSettingsStore, workspaceState: NotebookWorkspaceState?
     ) {
+        guard let message = settingsStore.launchAtLoginErrorMessage else { return }
+        let strings = settingsStore.strings
+        let needsApproval = settingsStore.launchAtLoginNeedsApproval
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = strings.couldNotUpdateLaunchAtLoginTitle
+        alert.informativeText = message
+        if needsApproval {
+            alert.addButton(withTitle: strings.openSystemSettings)
+        }
+        alert.addButton(withTitle: strings.ok)
+        if runAlert(alert, workspaceState: workspaceState) == .alertFirstButtonReturn && needsApproval {
+            settingsStore.openLaunchAtLoginApprovalSettings()
+        } else {
+            settingsStore.dismissLaunchAtLoginError()
+        }
+    }
+
+    @discardableResult
+    static func runAlert(
+        _ alert: NSAlert, workspaceState: NotebookWorkspaceState? = nil
+    ) -> NSApplication.ModalResponse {
+        withModalPresentation(workspaceState: workspaceState) {
+            alert.layout()
+            return runDialog(alert.window, present: alert.runModal)
+        }
+    }
+
+    private static func runDialog<Result>(_ window: NSWindow, present: () -> Result) -> Result {
+        let drawer = (NSApp.keyWindow as? NotchPanel) ??
+            NSApp.windows.compactMap { $0 as? NotchPanel }.first { $0.isVisible }
+        let originalDrawerLevel = drawer?.level
+        drawer?.level = .normal
+        defer {
+            if let originalDrawerLevel { drawer?.level = originalDrawerLevel }
+        }
+
+        let screen = drawer?.screen ?? NSApp.keyWindow?.screen ??
+            NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
+        placeDialog(window, in: visibleFrame)
+        // AppKit can reposition the window when entering its modal session.
+        let timer = Timer(timeInterval: 0, repeats: false) { [weak window] _ in
+            MainActor.assumeIsolated {
+                if let window { placeDialog(window, in: visibleFrame) }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        NSApp.activate(ignoringOtherApps: true)
+        return present()
+    }
+
+    private static func placeDialog(_ window: NSWindow, in visibleFrame: NSRect?) {
+        if let visibleFrame {
+            let frame = window.frame
+            let origin = NSPoint(
+                x: max(visibleFrame.minX, visibleFrame.midX - frame.width / 2),
+                y: max(visibleFrame.minY, visibleFrame.midY - frame.height / 2 - 36)
+            )
+            window.setFrameOrigin(origin)
+        }
+    }
+
+    private static func withModalPresentation<Result>(
+        workspaceState: NotebookWorkspaceState?,
+        body: () -> Result
+    ) -> Result {
+        let wasPresenting = workspaceState?.isPresentingModalPanel ?? false
         workspaceState?.isPresentingModalPanel = true
-        defer { workspaceState?.isPresentingModalPanel = false }
-        body()
+        defer { workspaceState?.isPresentingModalPanel = wasPresenting }
+        return body()
     }
 
     private static func makeSizeAccessoryView(

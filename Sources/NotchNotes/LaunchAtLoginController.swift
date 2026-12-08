@@ -57,7 +57,7 @@ protocol LaunchAtLoginControlling: AnyObject {
 
 extension LaunchAtLoginControlling {
     func openApprovalSettings() {
-        SystemSleepGuard.openApprovalSettings()
+        SMAppService.openSystemSettingsLoginItems()
     }
 }
 
@@ -118,9 +118,5 @@ final class LaunchAtLoginController: LaunchAtLoginControlling {
         } catch {
             throw LaunchAtLoginError.unregistrationFailed(error.localizedDescription)
         }
-    }
-
-    func openApprovalSettings() {
-        SystemSleepGuard.openApprovalSettings()
     }
 }

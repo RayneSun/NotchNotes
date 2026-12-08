@@ -17,6 +17,10 @@ extension NSAttributedString.Key {
     static let latexBounds = NSAttributedString.Key("LatexImageBounds")
     static let latexIsBlock = NSAttributedString.Key("LatexIsBlock")
     static let latexBlockOffsetY = NSAttributedString.Key("LatexBlockOffsetY")
+    static let fencedCodeBackground = NSAttributedString.Key("FencedCodeBackground")
+    static let fencedCodeStart = NSAttributedString.Key("FencedCodeStart")
+    static let fencedCodeEnd = NSAttributedString.Key("FencedCodeEnd")
+    static let linkCapsuleBackground = NSAttributedString.Key("LinkCapsuleBackground")
 }
 
 final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
@@ -33,11 +37,16 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground {
+        if codeBlockBackground != nil {
             let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
-            // Extend left to container edge
-            bounds.origin.x = -layoutFragmentFrame.origin.x
-            bounds.size.width = containerWidth
+            let codeBounds = CGRect(
+                x: -layoutFragmentFrame.origin.x, y: 0,
+                width: containerWidth, height: layoutFragmentFrame.height
+            )
+            bounds = bounds.union(codeBounds)
+        }
+        if (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.link.showsCapsules == true {
+            bounds = bounds.insetBy(dx: -3, dy: -1)
         }
         // Extend bounds to cover block images that render below the text line
         // (visibleSource mode uses paragraphSpacing to create space for the image).
@@ -52,6 +61,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         // 1. Code-block backgrounds (behind text)
         drawCodeBlockBackground(at: point, in: context)
+        drawLinkCapsules(at: point, in: context)
 
         // 2. LaTeX images (behind text — hidden markers are invisible anyway)
         drawLatexImages(at: point, in: context)
@@ -121,19 +131,17 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     // MARK: - Code Block Background
 
-    private var hasCodeBlockBackground: Bool {
-        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
-        let bgColor = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor
-        guard let bgColor else { return false }
-        return isCodeBlockBackgroundColor(bgColor)
+    private var codeBlockBackground: NSColor? {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0,
+              let color = ts.attribute(.fencedCodeBackground, at: range.location, effectiveRange: nil) as? NSColor,
+              color.alphaComponent > 0 else { return nil }
+        return color
     }
 
     private func drawCodeBlockBackground(at point: CGPoint, in context: CGContext) {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
-        // Only fenced code-block fragments get the full-width fill (first char must carry the code background).
-        guard let color = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor,
-              isCodeBlockBackgroundColor(color) else { return }
+        guard let color = codeBlockBackground else { return }
 
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
 
@@ -153,10 +161,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
         // Draw full-width background, clipping out any active selection rects
         // so the system's blue selection highlight remains visible inside code blocks.
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
-        NSGraphicsContext.current = nsContext
+        context.saveGState()
+        defer { context.restoreGState() }
 
         let bgRect = CGRect(
             x: point.x - layoutFragmentFrame.origin.x,
@@ -165,19 +171,24 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             height: snappedMaxY - snappedY
         )
 
-        let selectionRects = selectionRectsInDrawCoordinates(drawPoint: point, snappedY: snappedY, snappedMaxY: snappedMaxY)
-        color.setFill()
-        if selectionRects.isEmpty {
-            NSBezierPath(rect: bgRect).fill()
-        } else {
-            let path = NSBezierPath()
-            path.windingRule = .evenOdd
-            path.appendRect(bgRect)
-            for r in selectionRects {
-                path.appendRect(r.intersection(bgRect))
-            }
-            path.fill()
+        let radius: CGFloat = 6
+        let isFirst = ts.attribute(.fencedCodeStart, at: range.location, effectiveRange: nil) != nil
+        let isLast = ts.attribute(.fencedCodeEnd, at: range.location, effectiveRange: nil) != nil
+        if isFirst || isLast {
+            let topExtension = isFirst ? 0 : radius
+            let bottomExtension = isLast ? 0 : radius
+            let rounded = CGRect(
+                x: bgRect.minX, y: bgRect.minY - topExtension,
+                width: bgRect.width, height: bgRect.height + topExtension + bottomExtension
+            )
+            context.addPath(CGPath(roundedRect: rounded, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.clip()
         }
+        let selectionRects = selectionRectsInDrawCoordinates(drawPoint: point, snappedY: snappedY, snappedMaxY: snappedMaxY)
+        context.setFillColor(color.cgColor)
+        context.addRect(bgRect)
+        context.addRects(selectionRects.map { $0.intersection(bgRect) }.filter { !$0.isEmpty })
+        context.drawPath(using: .eoFill)
     }
 
     /// Returns active text-selection rectangles intersecting this fragment, in
@@ -215,17 +226,28 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         return rects
     }
 
-    private func isCodeBlockBackgroundColor(_ color: NSColor) -> Bool {
-        let highlighter = (textLayoutManager?.textContainer?.textView as? NativeTextView)?
-            .configuration.services.syntaxHighlighter
-            ?? PlainTextSyntaxHighlighter()
-        let currentBg = highlighter.backgroundColor()
-        guard let colorRGB = color.usingColorSpace(.deviceRGB),
-              let currentBgRGB = currentBg.usingColorSpace(.deviceRGB) else { return false }
-        let tolerance: CGFloat = 0.03
-        return abs(colorRGB.redComponent - currentBgRGB.redComponent) < tolerance &&
-               abs(colorRGB.greenComponent - currentBgRGB.greenComponent) < tolerance &&
-               abs(colorRGB.blueComponent - currentBgRGB.blueComponent) < tolerance
+    private func drawLinkCapsules(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let range = fragmentNSRange, let layout = textLayoutManager,
+              let storage = layout.textContentManager as? NSTextContentStorage else { return }
+        let dx = point.x - layoutFragmentFrame.minX
+        let dy = point.y - layoutFragmentFrame.minY
+        context.saveGState()
+        defer { context.restoreGState() }
+        ts.enumerateAttribute(.linkCapsuleBackground, in: range) { value, linkRange, _ in
+            guard let color = value as? NSColor,
+                  let start = storage.location(rangeInElement.location, offsetBy: linkRange.location - range.location),
+                  let end = storage.location(start, offsetBy: linkRange.length),
+                  let textRange = NSTextRange(location: start, end: end) else { return }
+            context.setFillColor(color.cgColor)
+            layout.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, segment, _, _ in
+                guard !segment.isEmpty else { return true }
+                let rect = segment.offsetBy(dx: dx, dy: dy).insetBy(dx: -2, dy: 0)
+                let radius = min(rect.height / 2, 7)
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                context.fillPath()
+                return true
+            }
+        }
     }
 
     // MARK: - LaTeX / Block Image Helpers

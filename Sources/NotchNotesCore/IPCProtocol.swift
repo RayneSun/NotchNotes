@@ -247,7 +247,7 @@ public enum IPCPayloadBuilder {
         NoteSummaryPayload(
             index: index + 1,
             id: tab.id.uuidString,
-            title: NoteTitleExtractor.title(for: tab.text, index: index),
+            title: tab.displayTitle(index: index),
             characterCount: tab.text.count,
             isActive: tab.id == activeTabID,
             createdAt: formatISO8601(tab.createdAt)
@@ -258,7 +258,7 @@ public enum IPCPayloadBuilder {
         NoteDetailPayload(
             index: index + 1,
             id: tab.id.uuidString,
-            title: NoteTitleExtractor.title(for: tab.text, index: index),
+            title: tab.displayTitle(index: index),
             text: tab.text,
             characterCount: tab.text.count,
             isActive: tab.id == activeTabID,
@@ -287,7 +287,7 @@ public enum IPCPayloadBuilder {
 
         var matches: [SearchMatchPayload] = []
         for (tabIndex, tab) in tabs.enumerated() {
-            let title = NoteTitleExtractor.title(for: tab.text, index: tabIndex)
+            let title = tab.displayTitle(index: tabIndex)
             var lineNumber = 1
             var lineStart = tab.text.startIndex
             while lineStart <= tab.text.endIndex {

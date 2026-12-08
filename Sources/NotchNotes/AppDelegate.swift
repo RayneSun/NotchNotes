@@ -1,16 +1,10 @@
 import AppKit
-import Carbon
 import Combine
-import OSLog
 import NotchNotesCore
-import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var panelController: NotchPanelController?
-    private var permissionWindow: NSWindow?
-    private var sessionIsEnding = false
-    private var delayedQuitAlert: NSAlert?
     private var statusItem: NSStatusItem?
     private var statusContextMenu: NSMenu?
     private var launchAtLoginMenuItem: NSMenuItem?
@@ -21,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var storagePathMenuItem: NSMenuItem?
     private var resetStorageMenuItem: NSMenuItem?
     private var languageCancellable: AnyCancellable?
+    private var menuBarIconCancellable: AnyCancellable?
     var settingsStoreOverrideForTesting: AppSettingsStore? {
         didSet {
             observeLanguageChanges()
@@ -37,91 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceWillPowerOff),
-            name: NSWorkspace.willPowerOffNotification, object: nil)
         panelController = NotchPanelController()
         panelController?.showDocked()
         buildStatusItem()
         buildMenu()
         observeLanguageChanges()
-        let enableKeepAwake = CommandLine.arguments.contains("--enable-keep-awake")
-        activeSettingsStore?.recoverSleepAfterLaunchIfNeeded(enableKeepAwake: enableKeepAwake)
-        if !enableKeepAwake, activeSettingsStore?.shouldOfferPermissionSetup == true {
-            showPermissionSetup()
-        }
-    }
-
-    @objc private func showPermissionSetup() {
-        guard let settings = activeSettingsStore else { return }
-        if permissionWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(
-                rootView: PermissionSetupView(store: settings, close: { [weak self] in self?.permissionWindow?.close() })
-            ))
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.center()
-            permissionWindow = window
-        }
-        settings.recordPermissionSetupPresented()
-        permissionWindow?.title = settings.strings.permissionSetup
-        NSApp.activate(ignoringOtherApps: true)
-        permissionWindow?.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === permissionWindow {
-            permissionWindow = nil
-        }
-    }
-
-    @objc private func workspaceWillPowerOff() {
-        sessionIsEnding = true
-        if delayedQuitAlert != nil { NSApp.abortModal() }
-    }
-
-    static func canReviewQuit(event: NSAppleEventDescriptor?, senderIsLoginWindow: Bool, sessionIsEnding: Bool) -> Bool {
-        // macOS documents no BTM-specific quit reason. A reasonless event alone
-        // is insufficient: only offer the person a choice after verified reapproval.
-        guard !sessionIsEnding, senderIsLoginWindow, let event,
-              event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication else { return false }
-        return event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if delayedQuitAlert != nil {
-            sender.abortModal()
-            return .terminateNow
-        }
-        guard let settings = activeSettingsStore,
-              settings.canContinueAfterReapproval else { return .terminateNow }
-        let event = NSAppleEventManager.shared().currentAppleEvent
-        let pid = event?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? -1
-        let source = pid > 0 ? NSRunningApplication(processIdentifier: pid) : nil
-        let loginWindow = source?.bundleIdentifier == "com.apple.loginwindow" &&
-            source?.executableURL?.standardizedFileURL.path == "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"
-        let review = Self.canReviewQuit(event: event, senderIsLoginWindow: loginWindow, sessionIsEnding: sessionIsEnding)
-        Logger(subsystem: "io.github.oiloil.NotchNotes", category: "Quit").info("Quit after reapproval: senderPID=\(pid), loginwindow=\(loginWindow), review=\(review)")
-        guard review else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = strings.reviewRestoredPermissionTitle
-        alert.informativeText = strings.reviewRestoredPermissionMessage
-        alert.addButton(withTitle: strings.saveAndQuit)
-        alert.addButton(withTitle: strings.continueUsingNotes)
-        delayedQuitAlert = alert
-        // An unattended, ambiguous request must still be able to finish.
-        let expiry = Timer(timeInterval: 15, repeats: false) { _ in
-            MainActor.assumeIsolated { sender.abortModal() }
-        }
-        RunLoop.main.add(expiry, forMode: .modalPanel)
-        defer {
-            expiry.invalidate()
-            delayedQuitAlert = nil
-        }
-        sender.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn, !sessionIsEnding,
-              settings.confirmContinueAfterReapproval() else { return .terminateNow }
-        return .terminateCancel
+        Task { await LegacySleepService.retireIfNeeded() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -167,8 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         statusContextMenu = makeStatusContextMenu()
         statusItem = item
-        panelController?.statusItemFrameProvider = { [weak button] in
-            guard let button, let window = button.window else { return nil }
+        menuBarIconCancellable = activeSettingsStore?.$isMenuBarIconHidden.sink { [weak item] isHidden in
+            item?.isVisible = !isHidden
+        }
+        panelController?.statusItemFrameProvider = { [weak item] in
+            guard let item, item.isVisible, let button = item.button, let window = button.window else { return nil }
             return window.convertToScreen(button.convert(button.bounds, to: nil))
         }
     }
@@ -222,10 +141,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(newItem)
 
         menu.addItem(.separator())
-
-        let setup = NSMenuItem(title: resolvedStrings.permissionSetup, action: #selector(showPermissionSetup), keyEquivalent: "")
-        setup.target = self
-        menu.addItem(setup)
 
         let launchItem = NSMenuItem(
             title: resolvedStrings.launchAtLogin,
@@ -357,6 +272,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         languageMenuItems = builtLanguageItems
         languageItem.submenu = languageSubmenu
         menu.addItem(languageItem)
+
+        let hideIconItem = NSMenuItem(
+            title: resolvedStrings.hideMenuBarIcon,
+            action: #selector(hideMenuBarIcon),
+            keyEquivalent: ""
+        )
+        hideIconItem.target = self
+        menu.addItem(hideIconItem)
 
         menu.addItem(.separator())
 
@@ -662,6 +585,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         panelController?.collapse(animated: true, returnFocus: true)
     }
 
+    @objc private func hideMenuBarIcon() {
+        activeSettingsStore?.setMenuBarIconHidden(true)
+    }
+
     @objc func selectLanguageFromMenu(_ sender: NSMenuItem) {
         guard let rawValue = sender.representedObject as? String,
               let language = AppLanguage(rawValue: rawValue),
@@ -733,25 +660,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         settingsStore.toggleLaunchAtLogin()
         launchAtLoginMenuItem?.state = settingsStore.isLaunchAtLoginEnabled ? .on : .off
 
-        if panelController?.isExpanded != true,
-           settingsStoreOverrideForTesting == nil,
-           let errorMessage = settingsStore.launchAtLoginErrorMessage {
-            let needsApproval = settingsStore.launchAtLoginNeedsApproval
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = strings.couldNotUpdateLaunchAtLoginTitle
-            alert.informativeText = errorMessage
-            if needsApproval {
-                alert.addButton(withTitle: strings.openSystemSettings)
-            }
-            alert.addButton(withTitle: strings.ok)
-            NSApp.activate(ignoringOtherApps: true)
-            let response = alert.runModal()
-            if needsApproval, response == .alertFirstButtonReturn {
-                settingsStore.openLaunchAtLoginApprovalSettings()
-            } else {
-                settingsStore.dismissLaunchAtLoginError()
-            }
+        if settingsStoreOverrideForTesting == nil {
+            SettingsDialogCoordinator.presentLaunchAtLoginError(
+                in: settingsStore, workspaceState: panelController?.workspaceState
+            )
         }
     }
 
@@ -766,13 +678,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc func copyAgentSkillPromptFromMenu() {
         copyAgentSkillPrompt(to: .general)
         guard settingsStoreOverrideForTesting == nil else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = strings.agentSkillPromptCopiedTitle
-        alert.informativeText = strings.agentSkillPromptCopiedMessage
-        alert.addButton(withTitle: strings.ok)
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        SettingsDialogCoordinator.presentElevatedAlert(
+            style: .informational, title: strings.agentSkillPromptCopiedTitle,
+            message: strings.agentSkillPromptCopiedMessage, okTitle: strings.ok,
+            workspaceState: panelController?.workspaceState
+        )
     }
 
     @objc func installCLICommandFromMenu() {
@@ -790,13 +700,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             message = strings.cliInstallErrorMessage(for: error)
         }
         guard settingsStoreOverrideForTesting == nil else { return }
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: strings.ok)
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        SettingsDialogCoordinator.presentElevatedAlert(
+            style: style, title: title, message: message, okTitle: strings.ok,
+            workspaceState: panelController?.workspaceState
+        )
     }
 
     @objc private func quit() {

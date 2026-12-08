@@ -119,6 +119,7 @@ extension NativeTextViewCoordinator {
 
         let tokens = MarkdownTokenizer.parseTokens(in: text)
         var codeTokens: [MarkdownToken] = []
+        var fencedCodeTokens: [(index: Int, token: MarkdownToken)] = []
         var latexTokens: [MarkdownToken] = []
         var blockLatexTokens: [MarkdownToken] = []
         var wikiLinkTokens: [MarkdownToken] = []
@@ -129,9 +130,12 @@ extension NativeTextViewCoordinator {
         blockLatexTokens.reserveCapacity(tokens.count / 4)
         wikiLinkTokens.reserveCapacity(tokens.count / 4)
 
-        for token in tokens {
+        for (index, token) in tokens.enumerated() {
             switch token.kind {
-            case .codeBlock, .inlineCode:
+            case .codeBlock:
+                fencedCodeTokens.append((index, token))
+                codeTokens.append(token)
+            case .inlineCode:
                 codeTokens.append(token)
             case .inlineLatex:
                 latexTokens.append(token)
@@ -149,6 +153,7 @@ extension NativeTextViewCoordinator {
         let parsed = ParsedDocument(
             tokens: tokens,
             codeTokens: codeTokens,
+            fencedCodeTokens: fencedCodeTokens,
             latexTokens: latexTokens,
             blockLatexTokens: blockLatexTokens,
             wikiLinkTokens: wikiLinkTokens,

@@ -18,11 +18,10 @@ extension MarkdownStyler {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .codeBlock {
             let codeContent = ctx.nsText.substring(with: token.contentRange)
-            let isActive = ctx.activeTokenIndices.contains(idx)
             let language = MarkdownTokenizer.extractLanguage(from: token, in: ctx.text)
             attrs.append((token.range, [
                 .font: ctx.codeFont,
-                .backgroundColor: ctx.codeBackgroundColor,
+                .fencedCodeBackground: ctx.configuration.codeBlock.backgroundColor ?? ctx.codeBackgroundColor,
                 .paragraphStyle: ctx.codeParagraphStyle
             ]))
 
@@ -34,10 +33,17 @@ extension MarkdownStyler {
                     attrs.append((absoluteRange, [.foregroundColor: foregroundColor]))
                 }
             }
-            let markerAttributes: [NSAttributedString.Key: Any] = isActive
-                ? [.foregroundColor: ctx.configuration.theme.mutedText, .font: ctx.codeFont]
-                : [.foregroundColor: NSColor.clear, .font: ctx.hiddenMarkerFont]
-            token.markerRanges.forEach { attrs.append(($0, markerAttributes)) }
+            for (markerIndex, markerRange) in token.markerRanges.enumerated() {
+                let showsFence = ctx.activeTokenIndices.contains(idx) &&
+                    (!ctx.configuration.codeBlock.showsFencesOnlyAtCaret ||
+                        NSLocationInRange(ctx.caretLocation, markerRange))
+                let boundary: NSAttributedString.Key = markerIndex == 0 ? .fencedCodeStart : .fencedCodeEnd
+                attrs.append((markerRange, [
+                    .foregroundColor: showsFence ? ctx.configuration.theme.mutedText : NSColor.clear,
+                    .font: showsFence ? ctx.codeFont : ctx.hiddenMarkerFont,
+                    boundary: true
+                ]))
+            }
         }
         return attrs
     }

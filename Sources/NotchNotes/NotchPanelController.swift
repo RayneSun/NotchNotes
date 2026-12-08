@@ -296,7 +296,7 @@ final class NotchPanelController: NSObject {
     override convenience init() {
         self.init(
             store: NoteStore(),
-            settingsStore: AppSettingsStore(lidDisplay: LidDisplayController()),
+            settingsStore: AppSettingsStore(),
             fileShelfStore: FileShelfStore(),
             editorInteractionState: EditorInteractionState(),
             slashSession: SlashCommandSession(),
@@ -395,7 +395,7 @@ final class NotchPanelController: NSObject {
         !startsEventMonitoring || (drawerPanel.isVisible && drawerPanel.isOnActiveSpace)
     }
 
-    func expand(animated: Bool, activate: Bool = true, on explicitScreen: NSScreen? = nil) {
+    func expand(animated: Bool, activate: Bool = true, on explicitScreen: NSScreen? = nil, useAppBinding: Bool = true) {
         if isExpanded && !isDrawerOnCurrentSpace { retireDrawer() }
         prepareDrawerIfNeeded()
         presentationGeneration += 1
@@ -413,6 +413,13 @@ final class NotchPanelController: NSObject {
                 }
             }
             return
+        }
+        if startsEventMonitoring && useAppBinding {
+            rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
+            if let app = lastActiveRegularApp, !app.isTerminated,
+               let bundleID = app.bundleIdentifier, let noteID = store.noteID(boundTo: bundleID) {
+                store.selectTab(noteID)
+            }
         }
         let screen = explicitScreen ?? resolveScreen()
         activeExpandedDisplayID = screen?.displayID
@@ -442,6 +449,7 @@ final class NotchPanelController: NSObject {
         guard activate else { return }
         let retry = DispatchWorkItem { [weak self] in
             guard let self, self.presentationGeneration == generation, self.isDrawerActivated, self.startsEventMonitoring, self.isDrawerOnCurrentSpace,
+                  self.workspaceState.renamingNoteID == nil,
                   !self.editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: true) else { return }
             self.activateEditor()
         }
@@ -483,6 +491,7 @@ final class NotchPanelController: NSObject {
         isExpanded = false
         drawerPanel.allowsKeyActivation = false
         drawerPanel.makeFirstResponder(nil)
+        workspaceState.renamingNoteID = nil
         isRevealedForFileDrag = false
         workspaceState.isShelfDropTargeted = false
         setDrawerExpanded(false, animated: animated)
@@ -507,14 +516,14 @@ final class NotchPanelController: NSObject {
     func handlePanelCommand(_ command: PanelCommand) -> Bool {
         switch command {
         case .open:
-            expand(animated: true, activate: true)
+            expand(animated: true, useAppBinding: false)
         case .close:
             collapse(animated: true)
         case .toggle:
             if isExpanded && isDrawerOnCurrentSpace {
                 collapse(animated: true)
             } else {
-                expand(animated: true, activate: true)
+                expand(animated: true, useAppBinding: false)
             }
         }
         return isExpanded
@@ -522,6 +531,11 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
+        if workspaceState.renamingNoteID != nil {
+            workspaceState.renamingNoteID = nil
+            editorInteractionState.requestFocus(searchingIn: hostingView)
+            return true
+        }
         if editorInteractionState.hasMarkedText() {
             return false
         }
@@ -542,7 +556,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         store.addTab()
-        expand(animated: true, activate: true)
+        expand(animated: true, useAppBinding: false)
     }
 
     private func configurePanel(_ panel: NotchPanel) {
@@ -871,12 +885,6 @@ final class NotchPanelController: NSObject {
     }
 
     private func observeSettingsChanges() {
-        settingsStore.onRevocationNotice = { [weak self] in
-            guard let self else { return }
-            self.store.flush(waitForDisk: true)
-            if self.startsEventMonitoring && !self.isExpanded { self.expand(animated: false) }
-        }
-
         settingsStore.$triggerMode
             .dropFirst()
             .sink { [weak self] mode in
@@ -940,6 +948,12 @@ final class NotchPanelController: NSObject {
             return
         }
         lastActiveRegularApp = app
+        let bindingApplication = app.bundleIdentifier.map {
+            NoteBindingApplication(bundleIdentifier: $0, name: app.localizedName ?? $0)
+        }
+        if workspaceState.bindingApplication != bindingApplication {
+            workspaceState.bindingApplication = bindingApplication
+        }
     }
 
     private func returnFocusToPreviousApp() {
@@ -1304,7 +1318,7 @@ final class NotchPanelController: NSObject {
             if self.isExpanded {
                 self.finishFileDragRevealIfNeeded()
             } else {
-                self.expand(animated: true, activate: false)
+                self.expand(animated: true, activate: false, useAppBinding: false)
             }
         }
         return true
@@ -1390,7 +1404,6 @@ final class NotchPanelController: NSObject {
     func flush() {
         ipcServer?.stop()
         ipcServer = nil
-        settingsStore.prepareForTermination()
         store.flush(waitForDisk: true)
     }
 

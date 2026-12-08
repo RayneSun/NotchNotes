@@ -123,9 +123,13 @@ final class NoteStore: ObservableObject {
 
     func restoreLastDeletedTab() {
         guard let recentlyDeletedNote else { return }
+        var tab = recentlyDeletedNote.tab
+        if let bundleID = tab.applicationBundleIdentifier, noteID(boundTo: bundleID) != nil {
+            tab.applicationBundleIdentifier = nil
+        }
         let insertionIndex = min(max(recentlyDeletedNote.index, 0), tabs.count)
-        tabs.insert(recentlyDeletedNote.tab, at: insertionIndex)
-        activeTabID = recentlyDeletedNote.tab.id
+        tabs.insert(tab, at: insertionIndex)
+        activeTabID = tab.id
         self.recentlyDeletedNote = nil
         scheduleSave()
     }
@@ -135,6 +139,34 @@ final class NoteStore: ObservableObject {
         guard activeTabID != id else { return }
         activeTabID = id
         scheduleSave()
+    }
+
+    func setTitle(_ value: String, for id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = normalized.isEmpty ? nil : normalized
+        guard tabs[index].customTitle != title else { return }
+        tabs[index].customTitle = title
+        scheduleSave()
+    }
+
+    func noteID(boundTo bundleID: String) -> UUID? {
+        tabs.first { $0.applicationBundleIdentifier == bundleID }?.id
+    }
+
+    @discardableResult
+    func bindApplication(_ bundleID: String?, to id: UUID, moveExistingBinding: Bool = false) -> Bool {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        guard tabs[index].applicationBundleIdentifier != bundleID else { return true }
+        var updated = tabs
+        if let bundleID, let previousOwner = tabs.firstIndex(where: { $0.applicationBundleIdentifier == bundleID }) {
+            guard moveExistingBinding else { return false }
+            updated[previousOwner].applicationBundleIdentifier = nil
+        }
+        updated[index].applicationBundleIdentifier = bundleID
+        tabs = updated
+        scheduleSave()
+        return true
     }
 
     func updateSelection(for id: UUID, range: NSRange) {
@@ -166,11 +198,7 @@ final class NoteStore: ObservableObject {
             return untitled
         }
 
-        return NoteTitleExtractor.title(
-            for: tabs[index].text,
-            index: index,
-            untitledPrefix: untitled
-        )
+        return tabs[index].displayTitle(index: index, untitledPrefix: untitled)
     }
 
     var canRestoreDeletedNote: Bool {
