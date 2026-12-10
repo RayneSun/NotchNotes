@@ -10,6 +10,9 @@ import CoreGraphics
 
 /// Parsed `![[name|optional-id|optional-width]]` reference.
 public struct ImageEmbedReference: Sendable {
+    static let localImageRegex = try! NSRegularExpression(
+        pattern: #"!\[((?:\\.|[^\]\\\r\n])*)\]\((?:\./)?Images/([^/\\\s()<>]+)(?:[ \t]+"([^"\r\n]*)")?\)"#
+    )
     private static let markdownRegex = try! NSRegularExpression(
         pattern: "!\\[\\[([^\\]\\r\\n]*)\\]\\]"
     )
@@ -17,11 +20,13 @@ public struct ImageEmbedReference: Sendable {
     public let name: String
     public let nodeID: UUID?
     public let requestedWidth: CGFloat?
+    public let relativeFilename: String?
 
-    public init(name: String, nodeID: UUID? = nil, requestedWidth: CGFloat? = nil) {
+    public init(name: String, nodeID: UUID? = nil, requestedWidth: CGFloat? = nil, relativeFilename: String? = nil) {
         self.name = name
         self.nodeID = nodeID
         self.requestedWidth = requestedWidth
+        self.relativeFilename = relativeFilename
     }
 
     public init?(content: String) {
@@ -48,8 +53,24 @@ public struct ImageEmbedReference: Sendable {
     }
 
     public static func parse(markdown: String) -> ImageEmbedReference? {
-        guard markdown.hasPrefix("![["), markdown.hasSuffix("]]") else { return nil }
-        return ImageEmbedReference(content: String(markdown.dropFirst(3).dropLast(2)))
+        if markdown.hasPrefix("![["), markdown.hasSuffix("]]") {
+            return ImageEmbedReference(content: String(markdown.dropFirst(3).dropLast(2)))
+        }
+        let text = markdown as NSString
+        let range = NSRange(location: 0, length: text.length)
+        guard let match = localImageRegex.firstMatch(in: markdown, range: range), match.range == range,
+              let filename = text.substring(with: match.range(at: 2)).removingPercentEncoding,
+              !filename.isEmpty, !filename.hasPrefix("."),
+              !filename.contains("/"), !filename.contains("\\"),
+              filename.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let alt = text.substring(with: match.range(at: 1))
+        let title = match.range(at: 3).location == NSNotFound ? "" : text.substring(with: match.range(at: 3))
+        let width = title.hasPrefix("width=") ? Double(title.dropFirst("width=".count)) : nil
+        return ImageEmbedReference(
+            name: alt, nodeID: UUID(uuidString: (filename as NSString).deletingPathExtension),
+            requestedWidth: width.flatMap { $0.isFinite && $0 > 0 ? CGFloat($0) : nil },
+            relativeFilename: filename
+        )
     }
 
     public static func replacingEmbeds(
@@ -87,7 +108,7 @@ public struct ImageEmbedReference: Sendable {
         EmbeddedImageRequest(
             name: name,
             id: nodeID?.uuidString,
-            requestedWidth: requestedWidth
+            requestedWidth: requestedWidth, relativeFilename: relativeFilename
         )
     }
 }
@@ -109,7 +130,7 @@ final class EmbeddedImageCache {
             lastFingerprint = currentFingerprint
         }
 
-        let cacheKey = reference.nodeID?.uuidString ?? reference.name
+        let cacheKey = reference.relativeFilename ?? reference.nodeID?.uuidString ?? reference.name
         if let cached = cache[cacheKey] {
             return cached
         }

@@ -21,7 +21,7 @@ extension MarkdownStyler {
 
             let isActive = ctx.activeTokenIndices.contains(idx)
             let rawContent = ctx.nsText.substring(with: token.contentRange)
-            guard let reference = ImageEmbedReference(content: rawContent) else {
+            guard let reference = ImageEmbedReference.parse(markdown: ctx.nsText.substring(with: token.range)) else {
                 appendSecondaryMarkers(for: token, to: &attrs, theme: ctx.configuration.theme)
                 continue
             }
@@ -72,7 +72,7 @@ extension MarkdownStyler {
                         paragraphSpacingBefore: imageEmbedConfig.paragraphSpacing,
                         paragraphSpacing: imageEmbedConfig.paragraphSpacing,
                         alignment: .left,
-                        mode: .collapsedSource(markerTexts: ["![[", "]]"]),
+                        mode: .collapsedSource(markerTexts: token.markerRanges.map { ctx.nsText.substring(with: $0) }),
                         ctx: ctx,
                         attrs: &attrs
                     )

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MarkdownEngine
+import NotchNotesCore
 
 final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
     private struct ImageAssetRecord: Codable {
@@ -82,6 +83,9 @@ final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
     }
 
     func image(for reference: EmbeddedImageRequest) -> NSImage? {
+        if reference.relativeFilename != nil {
+            return storedFileURL(for: reference).flatMap(NSImage.init(contentsOf:))
+        }
         let candidateNames = [reference.id, reference.name].compactMap { $0 }
 
         lock.lock()
@@ -106,6 +110,17 @@ final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
     }
 
     func storedFileURL(for reference: EmbeddedImageRequest) -> URL? {
+        if let filename = reference.relativeFilename {
+            guard !filename.isEmpty, !filename.hasPrefix("."), !filename.contains("/"), !filename.contains("\\") else {
+                return nil
+            }
+            lock.lock()
+            let active = directoryURL
+            lock.unlock()
+            return [active, fallbackDirectoryURL].lazy
+                .map { $0.appendingPathComponent(filename) }
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+        }
         guard let candidateName = recordCandidateNames(for: reference).first(where: { !$0.isEmpty }) else {
             return nil
         }
@@ -206,7 +221,7 @@ final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
                 version += 1
                 lock.unlock()
                 saveRecords(recordsToSave, to: activeManifest)
-                return "![[\(displayName)|\(id.uuidString)]]"
+                return NoteImageLinks.markdown(label: displayName, filename: storedFilename)
             }
 
             // Directory changed concurrently while writing: mirror asset into the new directory
@@ -229,7 +244,7 @@ final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
             } else {
                 lock.unlock()
             }
-            return "![[\(displayName)|\(id.uuidString)]]"
+            return NoteImageLinks.markdown(label: displayName, filename: storedFilename)
         } catch {
             return nil
         }

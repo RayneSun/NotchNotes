@@ -9,6 +9,9 @@ public enum NoteTitleExtractor {
     private static let pairedCodeSpanRegex = try! NSRegularExpression(
         pattern: #"(`+)([^`\r\n]+?)\1"#
     )
+    private static let localImageRegex = try! NSRegularExpression(
+        pattern: #"!\[((?:\\.|[^\]\\\r\n])*)\]\((?:\./)?Images/[^)\r\n]+\)"#
+    )
     private static let boldItalicRegex = try! NSRegularExpression(
         pattern: #"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*"#
     )
@@ -55,7 +58,7 @@ public enum NoteTitleExtractor {
         return nil
     }
 
-    private static func parseOpeningFence(_ trimmedLeading: Substring) -> (character: Character, length: Int)? {
+    static func parseOpeningFence(_ trimmedLeading: Substring) -> (character: Character, length: Int)? {
         guard let first = trimmedLeading.first, first == "`" || first == "~" else {
             return nil
         }
@@ -72,7 +75,7 @@ public enum NoteTitleExtractor {
         return (first, length)
     }
 
-    private static func isClosingFence(
+    static func isClosingFence(
         _ trimmedLeading: Substring,
         matching fence: (character: Character, length: Int)
     ) -> Bool {
@@ -234,6 +237,7 @@ public enum NoteTitleExtractor {
             working = rebuilt
         }
 
+        working = replacingMatches(of: localImageRegex, in: working, withTemplate: "![$1]")
         working = replacingMatches(of: boldItalicRegex, in: working, withTemplate: "$1")
         working = replacingMatches(of: boldRegex, in: working, withTemplate: "$1")
         working = replacingMatches(of: italicRegex, in: working, withTemplate: "$1")

@@ -367,6 +367,14 @@ public enum NoteStorage {
     }
 
     public static func readArchiveSnapshot(at archiveURL: URL) throws -> PersistedNotes {
+        let directory = archiveURL.deletingLastPathComponent()
+        if MarkdownNoteFiles.exists(in: directory) {
+            return try MarkdownNoteFiles.read(in: directory)
+        }
+        return try readLegacySnapshot(at: archiveURL)
+    }
+
+    private static func readLegacySnapshot(at archiveURL: URL) throws -> PersistedNotes {
         do {
             let data = try Data(contentsOf: archiveURL)
             let snapshot = try JSONDecoder().decode(PersistedNotes.self, from: data)
@@ -382,7 +390,43 @@ public enum NoteStorage {
     }
 
     public static func lockFileURL(for archiveURL: URL) -> URL {
-        archiveURL.deletingLastPathComponent().appendingPathComponent("notes.lock")
+        archiveURL.deletingLastPathComponent().appendingPathComponent("Metadata/notes.lock")
+    }
+
+    public static func hasStoredNotes(at archiveURL: URL) -> Bool {
+        MarkdownNoteFiles.exists(in: archiveURL.deletingLastPathComponent())
+            || FileManager.default.fileExists(atPath: archiveURL.path)
+    }
+
+    /// Load the Markdown workspace, migrating legacy notes while holding the caller's lock.
+    public static func openNotes(
+        at archiveURL: URL,
+        defaults: UserDefaults? = nil
+    ) throws -> PersistedNotes {
+        let directory = archiveURL.deletingLastPathComponent()
+        if MarkdownNoteFiles.exists(in: directory) {
+            return try MarkdownNoteFiles.read(in: directory)
+        }
+        let legacy: PersistedNotes
+        if FileManager.default.fileExists(atPath: archiveURL.path) {
+            let disk = try readLegacySnapshot(at: archiveURL)
+            if let defaults, let recovery = loadLatestSnapshot(defaults: defaults, archiveURL: nil),
+               recovery.savedAt > disk.savedAt,
+               !Set(recovery.tabs.map(\.id)).isDisjoint(with: disk.tabs.map(\.id)) {
+                legacy = recovery
+            } else {
+                legacy = disk
+            }
+        } else if let defaults {
+            let (tabs, activeTabID) = loadInitialState(defaults: defaults, archiveURL: nil)
+            legacy = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
+        } else {
+            let tab = NoteTab()
+            legacy = PersistedNotes(tabs: [tab], activeTabID: tab.id, savedAt: Date())
+        }
+        let snapshot = NoteImageLinks.migrate(legacy, in: directory)
+        try MarkdownNoteFiles.write(snapshot, in: directory)
+        return snapshot
     }
 
     public static func resolveUserDefaults(
@@ -491,22 +535,19 @@ public enum NoteStorage {
         }
     }
 
-    public static func writeArchiveFileLocked(
-        _ archiveData: Data,
-        to archiveURL: URL
+    /// Save while holding the caller's workspace lock.
+    public static func writeNotes(
+        _ snapshot: PersistedNotes, to archiveURL: URL, copyingNamesFrom source: URL? = nil
     ) throws {
-        try withExclusiveFileLock(for: archiveURL) {
-            try archiveData.write(to: archiveURL, options: .atomic)
-        }
+        try MarkdownNoteFiles.write(snapshot, in: archiveURL.deletingLastPathComponent(), copyingNamesFrom: source)
     }
 
     public static func withExclusiveFileLock<T>(
         for archiveURL: URL,
         body: () throws -> T
     ) throws -> T {
-        let directoryURL = archiveURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         let lockURL = lockFileURL(for: archiveURL)
+        try FileManager.default.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             let reason = String(cString: strerror(errno))

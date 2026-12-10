@@ -414,6 +414,7 @@ final class NotchPanelController: NSObject {
             }
             return
         }
+        store.reloadFromDiskIfClean()
         if startsEventMonitoring && useAppBinding {
             rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
             if let app = lastActiveRegularApp, !app.isTerminated,

@@ -39,7 +39,7 @@ final class NoteStore: ObservableObject {
         tabs = initialState.tabs
         activeTabID = initialState.activeTabID
 
-        if resolvedArchiveURL == nil || !FileManager.default.fileExists(atPath: resolvedArchiveURL!.path) {
+        if resolvedArchiveURL == nil {
             persistNow()
         }
     }
@@ -217,34 +217,9 @@ final class NoteStore: ObservableObject {
     }
 
     func flushAsync() async {
-        pendingSave?.cancel()
-        pendingSave = nil
-        guard isDirty else {
-            await withCheckedContinuation { continuation in
-                persistenceQueue.async {
-                    continuation.resume()
-                }
-            }
-            return
-        }
-
-        let savedAt = Date()
-        let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: savedAt)
-        isDirty = false
-
-        guard let archiveData = try? JSONEncoder().encode(snapshot) else { return }
-        NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults)
-
-        guard let targetArchiveURL = archiveURL else { return }
+        flush(waitForDisk: false)
         await withCheckedContinuation { continuation in
-            persistenceQueue.async {
-                do {
-                    try NoteStorage.writeArchiveFileLocked(archiveData, to: targetArchiveURL)
-                } catch {
-                    // UserDefaults remains the compatible recovery copy.
-                }
-                continuation.resume()
-            }
+            persistenceQueue.async { continuation.resume() }
         }
     }
 
@@ -282,87 +257,44 @@ final class NoteStore: ObservableObject {
         let switchResult: StorageDirectorySwitchResult = try NoteStorage.withExclusiveFileLock(
             for: targetArchiveURL
         ) {
-            if FileManager.default.fileExists(atPath: targetArchiveURL.path) {
-                let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
-                let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
-                    ? existingSnapshot.activeTabID
-                    : existingSnapshot.tabs[0].id
-                let normalizedSnapshot = PersistedNotes(
-                    tabs: existingSnapshot.tabs,
-                    activeTabID: resolvedActiveID,
-                    savedAt: existingSnapshot.savedAt
-                )
-                let archiveData: Data
-                do {
-                    archiveData = try JSONEncoder().encode(normalizedSnapshot)
-                } catch {
-                    throw StorageDirectoryError.migrationFailed(error.localizedDescription)
-                }
-
-                pendingSave?.cancel()
-                pendingSave = nil
-                isDirty = false
-                recentlyDeletedNote = nil
-                archiveURL = targetArchiveURL
-                storageDirectoryURL = validatedDirectory
-                tabs = normalizedSnapshot.tabs
-                activeTabID = resolvedActiveID
-
-                NoteStorage.writeDefaultsSnapshot(
-                    normalizedSnapshot,
-                    archiveData: archiveData,
-                    defaults: defaults,
-                    synchronize: true
-                )
-                NoteStorage.setCustomDataDirectoryURL(
-                    shouldPersistCustom ? validatedDirectory : nil,
-                    in: defaults,
-                    synchronize: true
-                )
-                isUsingCustomStorageDirectory = shouldPersistCustom
-                return .loadedExistingNotes(
+            var snapshot: PersistedNotes
+            let result: StorageDirectorySwitchResult
+            if NoteStorage.hasStoredNotes(at: targetArchiveURL) {
+                snapshot = try NoteStorage.openNotes(at: targetArchiveURL)
+                result = .loadedExistingNotes(
                     directoryURL: validatedDirectory,
-                    noteCount: normalizedSnapshot.tabs.count,
+                    noteCount: snapshot.tabs.count,
                     previousDirectoryURL: previousDirectoryURL
                 )
             } else {
-                let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
-                let archiveData: Data
+                snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
                 do {
-                    archiveData = try JSONEncoder().encode(snapshot)
-                    try archiveData.write(to: targetArchiveURL, options: .atomic)
+                    try Self.migrateImagesDirectoryIfNeeded(from: previousDirectoryURL, to: validatedDirectory)
+                    try NoteStorage.writeNotes(snapshot, to: targetArchiveURL, copyingNamesFrom: previousDirectoryURL)
                 } catch {
                     throw StorageDirectoryError.migrationFailed(error.localizedDescription)
                 }
-
-                pendingSave?.cancel()
-                pendingSave = nil
-                isDirty = false
-                archiveURL = targetArchiveURL
-                storageDirectoryURL = validatedDirectory
-
-                Self.migrateImagesDirectoryIfNeeded(
-                    from: previousDirectoryURL,
-                    to: validatedDirectory
-                )
-
-                NoteStorage.writeDefaultsSnapshot(
-                    snapshot,
-                    archiveData: archiveData,
-                    defaults: defaults,
-                    synchronize: true
-                )
-                NoteStorage.setCustomDataDirectoryURL(
-                    shouldPersistCustom ? validatedDirectory : nil,
-                    in: defaults,
-                    synchronize: true
-                )
-                isUsingCustomStorageDirectory = shouldPersistCustom
-                return .migratedCurrentNotes(
+                result = .migratedCurrentNotes(
                     directoryURL: validatedDirectory,
-                    noteCount: tabs.count
+                    noteCount: snapshot.tabs.count
                 )
             }
+
+            if !snapshot.tabs.contains(where: { $0.id == snapshot.activeTabID }) {
+                snapshot.activeTabID = snapshot.tabs[0].id
+            }
+            let archiveData = try JSONEncoder().encode(snapshot)
+            recentlyDeletedNote = nil
+            archiveURL = targetArchiveURL
+            storageDirectoryURL = validatedDirectory
+            tabs = snapshot.tabs
+            activeTabID = snapshot.activeTabID
+            NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults, synchronize: true)
+            NoteStorage.setCustomDataDirectoryURL(
+                shouldPersistCustom ? validatedDirectory : nil, in: defaults, synchronize: true
+            )
+            isUsingCustomStorageDirectory = shouldPersistCustom
+            return result
         }
 
         onStorageDirectoryChanged?(validatedDirectory)
@@ -372,7 +304,7 @@ final class NoteStore: ObservableObject {
     private static func migrateImagesDirectoryIfNeeded(
         from sourceBaseURL: URL?,
         to destinationBaseURL: URL
-    ) {
+    ) throws {
         guard let sourceBaseURL else { return }
         let fileManager = FileManager.default
         let sourceImagesURL = sourceBaseURL
@@ -394,26 +326,20 @@ final class NoteStore: ObservableObject {
             return
         }
 
-        guard let contents = try? fileManager.contentsOfDirectory(
+        let contents = try fileManager.contentsOfDirectory(
             at: sourceImagesURL,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
-        ), !contents.isEmpty else {
-            return
-        }
-
-        do {
-            try fileManager.createDirectory(at: destinationImagesURL, withIntermediateDirectories: true)
-        } catch {
-            return
-        }
+        )
+        guard !contents.isEmpty else { return }
+        try fileManager.createDirectory(at: destinationImagesURL, withIntermediateDirectories: true)
 
         for itemURL in contents {
             let values = try? itemURL.resourceValues(forKeys: [.isRegularFileKey])
             guard values?.isRegularFile == true else { continue }
             let targetURL = destinationImagesURL.appendingPathComponent(itemURL.lastPathComponent)
             guard !fileManager.fileExists(atPath: targetURL.path) else { continue }
-            try? fileManager.copyItem(at: itemURL, to: targetURL)
+            try fileManager.copyItem(at: itemURL, to: targetURL)
         }
     }
 
@@ -428,13 +354,18 @@ final class NoteStore: ObservableObject {
     }
 
     func reloadFromDiskIfClean() {
-        guard !isDirty, pendingSave == nil else { return }
-        let latest = Self.loadStateSynchronized(defaults: defaults, archiveURL: archiveURL)
+        guard !isDirty, pendingSave == nil, let archiveURL else { return }
+        persistenceQueue.sync {}
+        guard let latest = try? NoteStorage.withExclusiveFileLock(for: archiveURL, body: {
+            try NoteStorage.readArchiveSnapshot(at: archiveURL)
+        }) else { return }
         if tabs != latest.tabs {
             tabs = latest.tabs
         }
-        if activeTabID != latest.activeTabID {
-            activeTabID = latest.activeTabID
+        let resolvedID = latest.tabs.contains(where: { $0.id == latest.activeTabID })
+            ? latest.activeTabID : latest.tabs[0].id
+        if activeTabID != resolvedID {
+            activeTabID = resolvedID
         }
     }
 
@@ -479,11 +410,16 @@ final class NoteStore: ObservableObject {
         NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults)
 
         guard let targetArchiveURL = archiveURL else { return }
-        persistenceQueue.async {
+        persistenceQueue.async { [weak self] in
             do {
-                try NoteStorage.writeArchiveFileLocked(archiveData, to: targetArchiveURL)
+                try NoteStorage.withExclusiveFileLock(for: targetArchiveURL) {
+                    try NoteStorage.writeNotes(snapshot, to: targetArchiveURL)
+                }
             } catch {
-                // UserDefaults remains the compatible recovery copy.
+                Task { @MainActor in
+                    guard let self, self.archiveURL == targetArchiveURL else { return }
+                    self.isDirty = true
+                }
             }
         }
     }
@@ -495,9 +431,14 @@ final class NoteStore: ObservableObject {
         guard let archiveURL else {
             return NoteStorage.loadInitialState(defaults: defaults, archiveURL: nil)
         }
-        return (try? NoteStorage.withExclusiveFileLock(for: archiveURL) {
-            NoteStorage.loadInitialState(defaults: defaults, archiveURL: archiveURL)
-        }) ?? NoteStorage.loadInitialState(defaults: defaults, archiveURL: archiveURL)
+        guard let snapshot = try? NoteStorage.withExclusiveFileLock(for: archiveURL, body: {
+            try NoteStorage.openNotes(at: archiveURL, defaults: defaults)
+        }) else {
+            return NoteStorage.loadInitialState(defaults: defaults, archiveURL: archiveURL)
+        }
+        let activeID = snapshot.tabs.contains(where: { $0.id == snapshot.activeTabID })
+            ? snapshot.activeTabID : snapshot.tabs[0].id
+        return (snapshot.tabs, activeID)
     }
 
     static func defaultUserDefaults() -> UserDefaults {

@@ -130,8 +130,7 @@ extension NativeTextViewWrapper.Coordinator {
         }
 
         guard let token else { return nil }
-        let content = text.substring(with: token.contentRange)
-        return ImageEmbedReference(content: content)
+        return ImageEmbedReference.parse(markdown: text.substring(with: token.range))
     }
 
     @objc private func didCopyEmbeddedImage(_ sender: NSMenuItem) {

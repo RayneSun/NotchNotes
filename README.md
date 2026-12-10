@@ -37,7 +37,9 @@ v0.4.0 移除了防休眠功能。从带防休眠功能的旧版升级时，请�
 
 ## CLI 与 Agent Skill
 
-在编辑器右下角齿轮菜单（或顶部菜单栏图标右键菜单）点击 `Install CLI Command…`，可将内置 `notch-notes` 命令链接到 `/usr/local/bin/notch-notes`（无写权限时自动回退至 `~/.local/bin/notch-notes`）；也可点击 `复制 Agent Skill 安装提示词` / `Copy Agent Skill Prompt` 复制安装提示词发给任意 AI Agent 自动完成配置。应用运行时通过私有 Unix Domain Socket 实时同步界面，未运行时通过文件锁安全读写本地 `notes.json`。
+在编辑器右下角齿轮菜单（或顶部菜单栏图标右键菜单）点击 `Install CLI Command…`，可将内置 `notch-notes` 命令链接到 `/usr/local/bin/notch-notes`（无写权限时自动回退至 `~/.local/bin/notch-notes`）。也可点击 `复制 Agent Skill 安装提示词` / `Copy Agent Skill Prompt` 配置 Agent。应用运行时，CLI 通过私有 Unix Domain Socket 实时同步界面。应用退出后，CLI 通过文件锁读写笔记目录。
+
+每页正文以独立的 `.md` 文件保存在笔记目录根层。文件名首次写入时确定，之后可在应用里修改页面标题。图片放在 `Images/`，应用绑定和页面顺序等信息保存在 `Metadata/index.json`。首次打开旧目录时会拆分已有页面，并保留原 `notes.json`。在外部 Markdown 编辑器保存已有笔记后，收起并重新打开刘海即可刷新。
 
 ```bash
 # 查看、读取与搜索笔记（所有命令均支持 --json）

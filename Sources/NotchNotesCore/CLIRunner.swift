@@ -609,7 +609,10 @@ public enum NotchNotesCLIRunner {
                 return try executeOfflineShelf(request: request, defaults: defaults)
             }
 
-            var (tabs, activeTabID) = NoteStorage.loadInitialState(defaults: defaults, archiveURL: archiveURL)
+            let workspace = try NoteStorage.openNotes(at: archiveURL, defaults: defaults)
+            var tabs = workspace.tabs
+            var activeTabID = tabs.contains(where: { $0.id == workspace.activeTabID })
+                ? workspace.activeTabID : tabs[0].id
 
             switch request.action {
             case .list:
@@ -715,7 +718,7 @@ public enum NotchNotesCLIRunner {
     ) throws {
         let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
         let archiveData = try JSONEncoder().encode(snapshot)
-        try archiveData.write(to: archiveURL, options: .atomic)
+        try NoteStorage.writeNotes(snapshot, to: archiveURL)
         NoteStorage.writeDefaultsSnapshot(
             snapshot,
             archiveData: archiveData,

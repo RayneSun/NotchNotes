@@ -5,7 +5,7 @@ description: Read, search, create, append, update, and delete Markdown notes in 
 
 # NotchNotes CLI (`notch-notes`)
 
-Operate **NotchNotes** safely from the terminal. When NotchNotes is running, commands sync live with the in-memory UI over a private Unix Domain Socket; when NotchNotes is closed, commands safely update `notes.json` (under `flock` exclusive lock) and `UserDefaults`.
+Operate **NotchNotes** from the terminal. When NotchNotes is running, commands sync with the UI over a private Unix domain socket. When the app is closed, commands use an exclusive file lock to update the individual Markdown files and `Metadata/index.json` in the notebook directory.
 
 ## 1. Locate the Executable
 

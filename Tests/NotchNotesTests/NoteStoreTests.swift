@@ -252,8 +252,8 @@ final class NoteStoreTests: XCTestCase {
             NoteStorage.customDataDirectoryURL(in: environment.defaults),
             customDir.standardizedFileURL
         )
-        XCTAssertTrue(FileManager.default.fileExists(atPath: customDir.appendingPathComponent("notes.json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: environment.archiveURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: customDir.appendingPathComponent("Metadata/index.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: environment.directory.appendingPathComponent("Metadata/index.json").path))
 
         // Edits now write to the custom directory.
         store.updateText("# Edited In Custom Folder", for: firstID)
@@ -435,10 +435,7 @@ final class NoteStoreTests: XCTestCase {
         let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         let markdownRef = try XCTUnwrap(imageStore.saveImageData(pngData, name: "diagram"))
 
-        // Extract UUID from "![[diagram|<uuid>]]".
-        let uuidString = try XCTUnwrap(
-            markdownRef.split(separator: "|").last?.replacingOccurrences(of: "]]", with: "")
-        )
+        let reference = try XCTUnwrap(ImageEmbedReference.parse(markdown: markdownRef))
         store.updateText("# With Image\n\(markdownRef)")
         store.flush()
 
@@ -451,7 +448,7 @@ final class NoteStoreTests: XCTestCase {
 
         // Simulate full app restart pointing only at Custom B.
         let restartedImageStore = LocalImageStore(baseDirectoryURL: customB)
-        let request = EmbeddedImageRequest(name: "diagram", id: uuidString)
+        let request = reference.providerRequest
         let storedURL = try XCTUnwrap(restartedImageStore.storedFileURL(for: request))
         XCTAssertTrue(
             storedURL.resolvingSymlinksInPath().path.hasPrefix(
@@ -464,6 +461,39 @@ final class NoteStoreTests: XCTestCase {
                 atPath: customB.appendingPathComponent("Images/manifest.json").path
             )
         )
+    }
+
+    func testLegacyMigrationWritesStableMarkdownFilesAndPreservesExternalEdits() throws {
+        let environment = try makeEnvironment()
+        defer { environment.cleanUp() }
+        let root = environment.directory
+        let first = NoteTab(text: "# 日志\n", customTitle: "日志", applicationBundleIdentifier: "com.apple.Safari")
+        let second = NoteTab(text: "Second page\n", customTitle: "日志")
+        let original = PersistedNotes(tabs: [first, second], activeTabID: second.id, savedAt: Date())
+        let legacyData = try JSONEncoder().encode(original)
+        try legacyData.write(to: environment.archiveURL)
+        let firstFile = root.appendingPathComponent("日志.md")
+        let secondFile = root.appendingPathComponent("日志-\(second.id.uuidString.lowercased().prefix(8)).md")
+
+        let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        XCTAssertEqual(store.activeTabID, second.id)
+        XCTAssertEqual(try String(contentsOf: firstFile, encoding: .utf8), first.text)
+        XCTAssertEqual(try String(contentsOf: secondFile, encoding: .utf8), second.text)
+        XCTAssertEqual(try Data(contentsOf: environment.archiveURL), legacyData)
+
+        let externalBody = "Saved from another Markdown editor\n"
+        try externalBody.write(to: firstFile, atomically: true, encoding: .utf8)
+        store.setTitle("Renamed in NotchNotes", for: first.id)
+        store.updateText("Only the second note was edited here")
+        store.flush()
+        XCTAssertEqual(try String(contentsOf: firstFile, encoding: .utf8), externalBody)
+        XCTAssertEqual(try String(contentsOf: secondFile, encoding: .utf8), store.text)
+
+        store.reloadFromDiskIfClean()
+        XCTAssertEqual(store.tabs.first?.text, externalBody)
+        XCTAssertEqual(store.title(for: first.id), "Renamed in NotchNotes")
+        XCTAssertEqual(store.noteID(boundTo: "com.apple.Safari"), first.id)
+        XCTAssertEqual(try Data(contentsOf: environment.archiveURL), legacyData)
     }
 
     private func makeEnvironment() throws -> TestEnvironment {

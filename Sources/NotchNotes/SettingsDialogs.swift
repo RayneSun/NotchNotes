@@ -7,11 +7,6 @@ enum SettingsDialogCoordinator {
     static func revealStorageLocation(in store: NoteStore) {
         store.flush(waitForDisk: true)
         let fileManager = FileManager.default
-        if let archiveURL = store.archiveURL,
-           fileManager.fileExists(atPath: archiveURL.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([archiveURL])
-            return
-        }
         if let directoryURL = store.storageDirectoryURL {
             if !fileManager.fileExists(atPath: directoryURL.path) {
                 try? fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)

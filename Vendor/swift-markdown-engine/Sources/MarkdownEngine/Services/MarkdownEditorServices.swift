@@ -79,11 +79,14 @@ public struct EmbeddedImageRequest: Sendable, Equatable {
     public let id: String?
     /// Optional explicit width supplied as `![[name|...|width]]`.
     public let requestedWidth: CGFloat?
+    /// Filename relative to the embedder's Images directory for a standard Markdown image.
+    public let relativeFilename: String?
 
-    public init(name: String, id: String? = nil, requestedWidth: CGFloat? = nil) {
+    public init(name: String, id: String? = nil, requestedWidth: CGFloat? = nil, relativeFilename: String? = nil) {
         self.name = name
         self.id = id
         self.requestedWidth = requestedWidth
+        self.relativeFilename = relativeFilename
     }
 }
 

@@ -63,6 +63,17 @@ enum MarkdownTokenizer {
 
         // Image embeds ![[Name]] (must be parsed before wikiLinks)
         var imageEmbedRanges: [NSRange] = []
+        for match in ImageEmbedReference.localImageRegex.matches(in: text, range: fullRange) {
+            let full = match.range
+            guard ImageEmbedReference.parse(markdown: nsText.substring(with: full)) != nil else { continue }
+            tokens.append(MarkdownToken(
+                kind: .imageEmbed, range: full,
+                contentRange: NSRange(location: full.location + 2, length: full.length - 3),
+                markerRanges: [NSRange(location: full.location, length: 2),
+                               NSRange(location: NSMaxRange(full) - 1, length: 1)]
+            ))
+            imageEmbedRanges.append(full)
+        }
         for match in imageEmbedRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range(at: 0)
             let content = match.range(at: 1)
@@ -93,6 +104,7 @@ enum MarkdownTokenizer {
         // Markdown links [Text](URL)
         for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
             let full = match.range
+            if imageEmbedRanges.contains(where: { NSIntersectionRange($0, full).length > 0 }) { continue }
             let textRange = match.range(at: 1)
             let urlRange = match.range(at: 2)
             let openBracket = NSRange(location: full.location, length: 1)
