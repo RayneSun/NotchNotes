@@ -51,7 +51,10 @@ enum MarkdownNoteFiles {
     }
 
     static func read(in directory: URL) throws -> PersistedNotes {
-        let index = try readIndex(at: indexURL(in: directory))
+        try read(in: directory, index: readIndex(at: indexURL(in: directory)))
+    }
+
+    private static func read(in directory: URL, index: Index) throws -> PersistedNotes {
         let tabs = try index.notes.map { entry in
             let url = directory.appendingPathComponent(entry.filename)
             let text = try String(contentsOf: url, encoding: .utf8)
@@ -60,8 +63,47 @@ enum MarkdownNoteFiles {
         return PersistedNotes(tabs: tabs, activeTabID: index.activeTabID, savedAt: index.savedAt)
     }
 
+    static func open(_ file: URL, in directory: URL) throws -> PersistedNotes {
+        let source = file.resolvingSymlinksInPath().standardizedFileURL
+        let location = directory.resolvingSymlinksInPath().standardizedFileURL
+        let filename = source.lastPathComponent
+        guard ["md", "markdown"].contains(source.pathExtension.lowercased()),
+              try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw NoteStorageError.fileNotFound(file.path)
+        }
+
+        let index = try readIndex(at: indexURL(in: directory))
+        var snapshot = try read(in: directory, index: index)
+        let inWorkspace = source.deletingLastPathComponent().path == location.path
+        if inWorkspace, let existing = index.notes.first(where: { $0.filename == filename }) {
+            snapshot.activeTabID = existing.id
+            snapshot.savedAt = Date()
+            try write(snapshot, in: directory)
+            return snapshot
+        }
+
+        let text = try String(contentsOf: source, encoding: .utf8)
+        let body = inWorkspace ? text : try NoteImageLinks.copyAttachments(
+            in: text, from: source.deletingLastPathComponent(), to: directory
+        )
+        let tab = NoteTab(text: body)
+        snapshot.tabs.append(tab)
+        snapshot.activeTabID = tab.id
+        snapshot.savedAt = Date()
+        let adoptInPlace = inWorkspace && isNoteFilename(filename) && !index.notes.contains {
+            filenameKey($0.filename) == filenameKey(filename)
+        }
+        try write(snapshot, in: directory, adopting: adoptInPlace ? (tab.id, filename) : nil)
+        return snapshot
+    }
+
     // The caller holds the same lock that protects legacy notes.json.
-    static func write(_ snapshot: PersistedNotes, in directory: URL, copyingNamesFrom source: URL? = nil) throws {
+    static func write(
+        _ snapshot: PersistedNotes,
+        in directory: URL,
+        copyingNamesFrom source: URL? = nil,
+        adopting: (noteID: UUID, filename: String)? = nil
+    ) throws {
         let files = FileManager.default
         let indexFile = indexURL(in: directory)
         let metadata = indexFile.deletingLastPathComponent()
@@ -88,6 +130,8 @@ enum MarkdownNoteFiles {
             let filename: String
             if let existing = previousEntries[tab.id] ?? pendingEntries[tab.id] {
                 filename = existing.filename
+            } else if let adopting, adopting.noteID == tab.id {
+                filename = adopting.filename
             } else if let original = sourceEntries[tab.id], occupied.insert(filenameKey(original.filename)).inserted {
                 filename = original.filename
             } else {
@@ -155,12 +199,14 @@ enum MarkdownNoteFiles {
         guard index.version == 1, !index.notes.isEmpty,
               Set(index.notes.map(\.id)).count == index.notes.count,
               Set(index.notes.map { filenameKey($0.filename) }).count == index.notes.count,
-              index.notes.allSatisfy({ entry in
-                  !entry.filename.hasPrefix(".") && entry.filename.hasSuffix(".md")
-                      && !entry.filename.contains("/") && !entry.filename.contains("\\")
-              }) else {
+              index.notes.allSatisfy({ isNoteFilename($0.filename) }) else {
             throw StorageDirectoryError.corruptedArchive(url.path)
         }
+    }
+
+    private static func isNoteFilename(_ filename: String) -> Bool {
+        !filename.hasPrefix(".") && filename.lowercased().hasSuffix(".md")
+            && !filename.contains("/") && !filename.contains("\\")
     }
 
     private static func writeIndex(_ index: Index, to url: URL) throws {

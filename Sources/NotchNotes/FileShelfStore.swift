@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 @_exported import NotchNotesCore
@@ -14,7 +15,10 @@ final class NotebookWorkspaceState: ObservableObject {
     @Published var isPreviewingShelfItem = false
     @Published var isPresentingModalPanel = false
     @Published var renamingNoteID: UUID?
+    @Published var confirmingNoteCloseID: UUID?
     @Published var bindingApplication: NoteBindingApplication?
+
+    weak var noteCloseConfirmationView: NSView?
 }
 
 @MainActor

@@ -5,15 +5,63 @@ public enum NoteImageLinks {
     private static let legacySyntax = try! NSRegularExpression(
         pattern: #"(`+)[^`\r\n]*?\1|(?<!\\)!\[\[([^\]\r\n]+)\]\]"#
     )
+    private static let attachmentSyntax = try! NSRegularExpression(
+        pattern: #"(`+)[^`\r\n]*?\1|(?<!\\)!\[(?:\\.|[^\]\\\r\n])*\]\((?:\./)?Images/([^/\\\s()<>]+)(?:[ \t]+"[^"\r\n]*")?\)"#
+    )
 
     public static func markdown(label: String, filename: String, width: Double? = nil) -> String {
         let alt = label.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[")
             .replacingOccurrences(of: "]", with: "\\]")
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let path = filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? filename
         let title = width.map { " \"width=\($0)\"" } ?? ""
-        return "![\(alt)](Images/\(path)\(title))"
+        return "![\(alt)](Images/\(encodedFilename(filename))\(title))"
+    }
+
+    static func copyAttachments(in text: String, from source: URL, to destination: URL) throws -> String {
+        let files = FileManager.default
+        let sourceImages = source.appendingPathComponent("Images", isDirectory: true)
+        let targetImages = destination.appendingPathComponent("Images", isDirectory: true)
+        let original = text as NSString
+        var mapped: [String: String] = [:]
+        var replacements: [(NSRange, String)] = []
+        try forEachProseLine(in: original) { line in
+            for match in attachmentSyntax.matches(in: text, range: line) {
+                let range = match.range(at: 2)
+                guard range.location != NSNotFound,
+                      let filename = original.substring(with: range).removingPercentEncoding,
+                      !filename.isEmpty, !filename.hasPrefix("."),
+                      !filename.contains("/"), !filename.contains("\\"),
+                      filename.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
+                let input = sourceImages.appendingPathComponent(filename)
+                guard files.fileExists(atPath: input.path) else { continue }
+                if mapped[filename] == nil {
+                    let values = try input.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                    try files.createDirectory(at: targetImages, withIntermediateDirectories: true)
+                    let candidate = targetImages.appendingPathComponent(filename)
+                    if files.fileExists(atPath: candidate.path) {
+                        if files.contentsEqual(atPath: input.path, andPath: candidate.path) {
+                            mapped[filename] = filename
+                        } else {
+                            let suffix = input.pathExtension
+                            let unique = UUID().uuidString + (suffix.isEmpty ? "" : "." + suffix)
+                            try files.copyItem(at: input, to: targetImages.appendingPathComponent(unique))
+                            mapped[filename] = unique
+                        }
+                    } else {
+                        try files.copyItem(at: input, to: candidate)
+                        mapped[filename] = filename
+                    }
+                }
+                if let saved = mapped[filename], saved != filename {
+                    replacements.append((range, encodedFilename(saved)))
+                }
+            }
+        }
+        guard !replacements.isEmpty else { return text }
+        let body = NSMutableString(string: text)
+        for (range, replacement) in replacements.reversed() { body.replaceCharacters(in: range, with: replacement) }
+        return body as String
     }
 
     static func migrate(_ snapshot: PersistedNotes, in directory: URL) -> PersistedNotes {
@@ -22,28 +70,14 @@ public enum NoteImageLinks {
             var tab = original
             let source = tab.text as NSString
             var changes: [(range: NSRange, markdown: String)] = []
-            var offset = 0
-            var fence: (character: Character, length: Int)?
-            while offset < source.length {
-                var next = 0
-                var end = 0
-                source.getLineStart(nil, end: &next, contentsEnd: &end, for: NSRange(location: offset, length: 0))
-                let line = NSRange(location: offset, length: end - offset)
-                let trimmed = source.substring(with: line).drop(while: { $0 == " " || $0 == "\t" })
-                if let openFence = fence {
-                    if NoteTitleExtractor.isClosingFence(trimmed, matching: openFence) { fence = nil }
-                } else if let opened = NoteTitleExtractor.parseOpeningFence(trimmed) {
-                    fence = opened
-                } else {
-                    for match in legacySyntax.matches(in: tab.text, range: line) {
-                        let content = match.range(at: 2)
-                        if content.location != NSNotFound,
-                           let replacement = migrateReference(source.substring(with: content), in: directory) {
-                            changes.append((match.range, replacement))
-                        }
+            forEachProseLine(in: source) { line in
+                for match in legacySyntax.matches(in: tab.text, range: line) {
+                    let content = match.range(at: 2)
+                    if content.location != NSNotFound,
+                       let replacement = migrateReference(source.substring(with: content), in: directory) {
+                        changes.append((match.range, replacement))
                     }
                 }
-                offset = next
             }
             guard !changes.isEmpty else { return tab }
 
@@ -69,6 +103,31 @@ public enum NoteImageLinks {
             return tab
         }
         return migrated
+    }
+
+    private static func forEachProseLine(in source: NSString, _ body: (NSRange) throws -> Void) rethrows {
+        var offset = 0
+        var fence: (character: Character, length: Int)?
+        while offset < source.length {
+            var next = 0
+            var end = 0
+            source.getLineStart(nil, end: &next, contentsEnd: &end, for: NSRange(location: offset, length: 0))
+            let line = NSRange(location: offset, length: end - offset)
+            let trimmed = source.substring(with: line).drop(while: { $0 == " " || $0 == "\t" })
+            if let openFence = fence {
+                if NoteTitleExtractor.isClosingFence(trimmed, matching: openFence) { fence = nil }
+            } else if let opened = NoteTitleExtractor.parseOpeningFence(trimmed) {
+                fence = opened
+            } else {
+                try body(line)
+            }
+            offset = next
+        }
+    }
+
+    private static func encodedFilename(_ filename: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? filename
     }
 
     private static func migrateReference(_ content: String, in directory: URL) -> String? {

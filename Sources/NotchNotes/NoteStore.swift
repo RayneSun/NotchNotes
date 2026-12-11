@@ -8,10 +8,12 @@ final class NoteStore: ObservableObject {
     @Published private(set) var activeTabID: UUID
     @Published private(set) var storageDirectoryURL: URL?
     @Published private(set) var isUsingCustomStorageDirectory: Bool
+    @Published private var closedTabIDs: Set<UUID>
 
     var onStorageDirectoryChanged: ((URL) -> Void)?
 
     private static let saveDelay: TimeInterval = 0.18
+    private static let closedTabsKey = "notchNotes.closedTabIDs.v1"
 
     private struct DeletedNote {
         let tab: NoteTab
@@ -34,10 +36,12 @@ final class NoteStore: ObservableObject {
         self.archiveURL = resolvedArchiveURL
         self.storageDirectoryURL = resolvedArchiveURL?.deletingLastPathComponent().standardizedFileURL
         self.isUsingCustomStorageDirectory = NoteStorage.customDataDirectoryURL(in: defaults) != nil
+        closedTabIDs = Set((defaults.stringArray(forKey: Self.closedTabsKey) ?? []).compactMap(UUID.init(uuidString:)))
 
         let initialState = Self.loadStateSynchronized(defaults: defaults, archiveURL: resolvedArchiveURL)
         tabs = initialState.tabs
         activeTabID = initialState.activeTabID
+        activeTabID = visibleTabID(preferred: activeTabID)
 
         if resolvedArchiveURL == nil {
             persistNow()
@@ -53,6 +57,10 @@ final class NoteStore: ObservableObject {
 
     var text: String {
         tabs[activeIndex].text
+    }
+
+    var openTabs: [NoteTab] {
+        tabs.filter { !closedTabIDs.contains($0.id) }
     }
 
     func updateText(_ nextText: String) {
@@ -91,6 +99,17 @@ final class NoteStore: ObservableObject {
         _ = addTab(text: "", select: true)
     }
 
+    func openMarkdownFile(_ url: URL) throws {
+        guard let archiveURL else { throw StorageDirectoryError.defaultDirectoryUnavailable }
+        flush()
+        let snapshot = try NoteStorage.openMarkdownFile(url, in: archiveURL)
+        let recoveryData = try JSONEncoder().encode(snapshot)
+        tabs = snapshot.tabs
+        reopenTabIfNeeded(snapshot.activeTabID)
+        activeTabID = snapshot.activeTabID
+        NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: recoveryData, defaults: defaults)
+    }
+
     @discardableResult
     func addTab(text: String, select: Bool) -> NoteTab {
         let tab = NoteTab(text: text)
@@ -106,17 +125,36 @@ final class NoteStore: ObservableObject {
         removeTab(activeTabID)
     }
 
-    func removeTab(_ id: UUID) {
+    func closeTab(_ id: UUID) {
+        let open = openTabs
+        guard open.count > 1, let index = open.firstIndex(where: { $0.id == id }) else { return }
+        if open[index].text.allSatisfy(\.isWhitespace) {
+            removeTab(id, rememberForUndo: false)
+            return
+        }
+        closedTabIDs.insert(id)
+        saveClosedTabs()
+        if activeTabID == id {
+            let remaining = openTabs
+            selectTab(remaining[min(index, remaining.count - 1)].id)
+        }
+    }
+
+    func removeTab(_ id: UUID, rememberForUndo: Bool = true) {
         guard tabs.count > 1,
               let removedIndex = tabs.firstIndex(where: { $0.id == id }) else {
             return
         }
 
         let wasActive = id == activeTabID
-        recentlyDeletedNote = DeletedNote(tab: tabs.remove(at: removedIndex), index: removedIndex)
+        let removed = tabs.remove(at: removedIndex)
+        if rememberForUndo {
+            recentlyDeletedNote = DeletedNote(tab: removed, index: removedIndex)
+        }
+        reopenTabIfNeeded(id)
         if wasActive {
             let nextIndex = min(removedIndex, tabs.count - 1)
-            activeTabID = tabs[nextIndex].id
+            activeTabID = visibleTabID(preferred: tabs[nextIndex].id)
         }
         scheduleSave()
     }
@@ -129,6 +167,7 @@ final class NoteStore: ObservableObject {
         }
         let insertionIndex = min(max(recentlyDeletedNote.index, 0), tabs.count)
         tabs.insert(tab, at: insertionIndex)
+        reopenTabIfNeeded(tab.id)
         activeTabID = tab.id
         self.recentlyDeletedNote = nil
         scheduleSave()
@@ -136,9 +175,27 @@ final class NoteStore: ObservableObject {
 
     func selectTab(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
+        reopenTabIfNeeded(id)
         guard activeTabID != id else { return }
         activeTabID = id
         scheduleSave()
+    }
+
+    private func visibleTabID(preferred: UUID) -> UUID {
+        if !closedTabIDs.contains(preferred) { return preferred }
+        if let visible = openTabs.first { return visible.id }
+        reopenTabIfNeeded(preferred)
+        return preferred
+    }
+
+    private func reopenTabIfNeeded(_ id: UUID) {
+        guard closedTabIDs.contains(id) else { return }
+        closedTabIDs.remove(id)
+        saveClosedTabs()
+    }
+
+    private func saveClosedTabs() {
+        defaults.set(closedTabIDs.map(\.uuidString).sorted(), forKey: Self.closedTabsKey)
     }
 
     func setTitle(_ value: String, for id: UUID) {
@@ -288,7 +345,7 @@ final class NoteStore: ObservableObject {
             archiveURL = targetArchiveURL
             storageDirectoryURL = validatedDirectory
             tabs = snapshot.tabs
-            activeTabID = snapshot.activeTabID
+            activeTabID = visibleTabID(preferred: snapshot.activeTabID)
             NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults, synchronize: true)
             NoteStorage.setCustomDataDirectoryURL(
                 shouldPersistCustom ? validatedDirectory : nil, in: defaults, synchronize: true
@@ -362,8 +419,9 @@ final class NoteStore: ObservableObject {
         if tabs != latest.tabs {
             tabs = latest.tabs
         }
-        let resolvedID = latest.tabs.contains(where: { $0.id == latest.activeTabID })
+        let preferredID = latest.tabs.contains(where: { $0.id == latest.activeTabID })
             ? latest.activeTabID : latest.tabs[0].id
+        let resolvedID = visibleTabID(preferred: preferredID)
         if activeTabID != resolvedID {
             activeTabID = resolvedID
         }

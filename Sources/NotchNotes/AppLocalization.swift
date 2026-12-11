@@ -507,12 +507,24 @@ struct AppStrings: Sendable {
         localized(zh: "新建笔记", en: "New note", ko: "새 노트")
     }
 
-    var deleteNote: String {
-        localized(zh: "删除笔记", en: "Delete note", ko: "노트 삭제")
+    var openMarkdownFile: String {
+        localized(zh: "打开 Markdown 文件", en: "Open Markdown File", ko: "Markdown 파일 열기")
+    }
+
+    var couldNotOpenMarkdownFile: String {
+        localized(zh: "无法打开 Markdown 文件", en: "Couldn’t Open Markdown File", ko: "Markdown 파일을 열 수 없음")
     }
 
     var deleteThisNote: String {
         localized(zh: "删除此笔记", en: "Delete This Note", ko: "이 노트 삭제")
+    }
+
+    var closeNote: String {
+        localized(zh: "关闭笔记", en: "Close note", ko: "노트 닫기")
+    }
+
+    var confirmCloseNote: String {
+        localized(zh: "确认关闭", en: "Confirm Close", ko: "닫기 확인")
     }
 
     var restoreDeletedNote: String {
@@ -527,8 +539,8 @@ struct AppStrings: Sendable {
         localized(zh: "打开笔记：\(title)", en: "Open note: \(title)", ko: "노트 열기: \(title)")
     }
 
-    func deleteNoteAccessibility(_ title: String) -> String {
-        localized(zh: "删除 \(title)", en: "Delete \(title)", ko: "\(title) 삭제")
+    func closeNoteAccessibility(_ title: String) -> String {
+        localized(zh: "关闭 \(title)", en: "Close \(title)", ko: "\(title) 닫기")
     }
 
     var startTypingPlaceholder: String {

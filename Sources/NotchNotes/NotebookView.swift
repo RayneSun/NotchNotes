@@ -650,17 +650,19 @@ struct TabPagerControl: View {
     }
 
     var body: some View {
+        let openTabs = store.openTabs
         HStack(alignment: .center, spacing: 6) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
-                        ForEach(store.tabs) { tab in
+                        ForEach(openTabs) { tab in
                             let isSelected = tab.id == store.activeTabID
                             let title = store.title(for: tab.id, language: language)
                             let application = workspaceState.bindingApplication
                             let bindingOwner = application.flatMap { store.noteID(boundTo: $0.bundleIdentifier) }
                             let movesBinding = bindingOwner != nil && bindingOwner != tab.id
                             NoteTabCapsuleView(
+                                workspaceState: workspaceState,
                                 title: title,
                                 titleBeingEdited: workspaceState.renamingNoteID == tab.id ? tab.customTitle ?? title : nil,
                                 applicationBundleIdentifier: tab.applicationBundleIdentifier,
@@ -670,9 +672,12 @@ struct TabPagerControl: View {
                                 canBindApplication: application != nil && bindingOwner != tab.id,
                                 language: language,
                                 isSelected: isSelected,
-                                canClose: store.tabs.count > 1,
+                                canClose: openTabs.count > 1,
+                                canDelete: store.tabs.count > 1,
+                                isConfirmingClose: workspaceState.confirmingNoteCloseID == tab.id,
                                 canRestoreDeletedNote: store.canRestoreDeletedNote,
                                 onRename: {
+                                    workspaceState.confirmingNoteCloseID = nil
                                     workspaceState.renamingNoteID = tab.id
                                 },
                                 onRenameCommit: { value in
@@ -695,18 +700,32 @@ struct TabPagerControl: View {
                                 },
                                 onUnbindApplication: { store.bindApplication(nil, to: tab.id) },
                                 onSelect: {
+                                    workspaceState.confirmingNoteCloseID = nil
                                     rememberCurrentSelection()
                                     withAnimation(tabSwitchAnimation) {
                                         store.selectTab(tab.id)
                                     }
                                 },
-                                onClose: {
+                                onRequestClose: {
+                                    workspaceState.confirmingNoteCloseID = tab.id
+                                },
+                                onConfirmClose: {
+                                    guard workspaceState.confirmingNoteCloseID == tab.id else { return }
+                                    workspaceState.confirmingNoteCloseID = nil
+                                    rememberCurrentSelection()
+                                    withAnimation(tabSwitchAnimation) {
+                                        store.closeTab(tab.id)
+                                    }
+                                },
+                                onDelete: {
+                                    workspaceState.confirmingNoteCloseID = nil
                                     rememberCurrentSelection()
                                     withAnimation(tabSwitchAnimation) {
                                         store.removeTab(tab.id)
                                     }
                                 },
                                 onRestoreDeleted: {
+                                    workspaceState.confirmingNoteCloseID = nil
                                     rememberCurrentSelection()
                                     withAnimation(tabSwitchAnimation) {
                                         store.restoreLastDeletedTab()
@@ -723,14 +742,32 @@ struct TabPagerControl: View {
                     proxy.scrollTo(store.activeTabID)
                 }
                 .onChange(of: store.activeTabID) { _, newTabID in
+                    workspaceState.confirmingNoteCloseID = nil
                     scrollToTab(newTabID, using: proxy)
                 }
-                .onChange(of: store.tabs.map(\.id)) { _, _ in
+                .onChange(of: openTabs.map(\.id)) { _, _ in
+                    workspaceState.confirmingNoteCloseID = nil
                     scrollToTab(store.activeTabID, using: proxy)
                 }
             }
 
             Button {
+                workspaceState.confirmingNoteCloseID = nil
+                rememberCurrentSelection()
+                SettingsDialogCoordinator.openMarkdownFile(store: store, workspaceState: workspaceState, strings: strings)
+                editorInteractionState.focusCurrentEditor()
+            } label: {
+                Image(systemName: "folder")
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TabIconButtonStyle())
+            .fixedSize()
+            .help(strings.openMarkdownFile)
+            .accessibilityLabel(strings.openMarkdownFile)
+
+            Button {
+                workspaceState.confirmingNoteCloseID = nil
                 rememberCurrentSelection()
                 withAnimation(tabSwitchAnimation) {
                     store.addTab()
@@ -770,7 +807,20 @@ struct TabPagerControl: View {
     }
 }
 
+private struct NoteCloseConfirmationAnchor: NSViewRepresentable {
+    let workspaceState: NotebookWorkspaceState
+
+    func makeNSView(context: Context) -> NSView {
+        NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        workspaceState.noteCloseConfirmationView = view
+    }
+}
+
 private struct NoteTabCapsuleView: View {
+    let workspaceState: NotebookWorkspaceState
     let title: String
     let titleBeingEdited: String?
     let applicationBundleIdentifier: String?
@@ -779,6 +829,8 @@ private struct NoteTabCapsuleView: View {
     let language: AppLanguage
     let isSelected: Bool
     let canClose: Bool
+    let canDelete: Bool
+    let isConfirmingClose: Bool
     let canRestoreDeletedNote: Bool
     let onRename: () -> Void
     let onRenameCommit: (String) -> Void
@@ -786,7 +838,9 @@ private struct NoteTabCapsuleView: View {
     let onBindApplication: () -> Void
     let onUnbindApplication: () -> Void
     let onSelect: () -> Void
-    let onClose: () -> Void
+    let onRequestClose: () -> Void
+    let onConfirmClose: () -> Void
+    let onDelete: () -> Void
     let onRestoreDeleted: () -> Void
 
     @State private var isHovering = false
@@ -798,7 +852,7 @@ private struct NoteTabCapsuleView: View {
     }
 
     private var showsCloseButton: Bool {
-        titleBeingEdited == nil && canClose && (isHovering || isSelected)
+        titleBeingEdited == nil && canClose && (isHovering || isSelected || isConfirmingClose)
     }
 
     var body: some View {
@@ -830,7 +884,7 @@ private struct NoteTabCapsuleView: View {
             }
 
             if showsCloseButton {
-                Button(action: onClose) {
+                Button(action: onRequestClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.white.opacity(isHoveringClose ? 0.92 : (isSelected ? 0.66 : 0.54)))
@@ -846,12 +900,38 @@ private struct NoteTabCapsuleView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.trailing, 4)
                 .onHover { isHoveringClose = $0 }
-                .help(strings.deleteNote)
-                .accessibilityLabel(strings.deleteNoteAccessibility(title))
+                .help(strings.closeNote)
+                .accessibilityLabel(strings.closeNoteAccessibility(title))
             }
         }
+        .opacity(isConfirmingClose ? 0 : 1)
+        .allowsHitTesting(!isConfirmingClose)
+        .accessibilityHidden(isConfirmingClose)
         .frame(maxWidth: 150)
         .frame(height: 26)
+        .overlay {
+            if isConfirmingClose {
+                Button(action: onConfirmClose) {
+                    Text(strings.confirmCloseNote)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background {
+                            Capsule().fill(Color(red: isHovering ? 0.71 : 0.61, green: 0.16, blue: 0.20))
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .background {
+                    NoteCloseConfirmationAnchor(workspaceState: workspaceState)
+                        .allowsHitTesting(false)
+                }
+                .accessibilityLabel(strings.confirmCloseNote + " " + title)
+            }
+        }
         .background(
             Capsule(style: .continuous)
                 .fill(.white.opacity(backgroundOpacity))
@@ -869,7 +949,7 @@ private struct NoteTabCapsuleView: View {
             }
         }
         .pointingHandCursor(isEnabled: titleBeingEdited == nil)
-        .help(titleBeingEdited == nil ? title : strings.noteTitleHelp)
+        .help(isConfirmingClose ? strings.confirmCloseNote : (titleBeingEdited == nil ? title : strings.noteTitleHelp))
         .task(id: applicationBundleIdentifier) {
             let workspace = NSWorkspace.shared
             applicationIcon = applicationBundleIdentifier
@@ -893,11 +973,11 @@ private struct NoteTabCapsuleView: View {
             Divider()
 
             Button(role: .destructive) {
-                onClose()
+                onDelete()
             } label: {
                 Label(strings.deleteThisNote, systemImage: "trash")
             }
-            .disabled(!canClose)
+            .disabled(!canDelete)
 
             if canRestoreDeletedNote {
                 Button {

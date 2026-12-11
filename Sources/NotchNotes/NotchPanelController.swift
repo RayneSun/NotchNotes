@@ -493,6 +493,7 @@ final class NotchPanelController: NSObject {
         drawerPanel.allowsKeyActivation = false
         drawerPanel.makeFirstResponder(nil)
         workspaceState.renamingNoteID = nil
+        workspaceState.confirmingNoteCloseID = nil
         isRevealedForFileDrag = false
         workspaceState.isShelfDropTargeted = false
         setDrawerExpanded(false, animated: animated)
@@ -532,6 +533,10 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
+        if workspaceState.confirmingNoteCloseID != nil {
+            workspaceState.confirmingNoteCloseID = nil
+            return true
+        }
         if workspaceState.renamingNoteID != nil {
             workspaceState.renamingNoteID = nil
             editorInteractionState.requestFocus(searchingIn: hostingView)
@@ -794,6 +799,13 @@ final class NotchPanelController: NSObject {
         drawerPanel.onMouseEvent = { [weak self] event in
             guard let self else { return }
             if event.type == .leftMouseDown {
+                if self.workspaceState.confirmingNoteCloseID != nil,
+                   let confirmation = self.workspaceState.noteCloseConfirmationView,
+                   confirmation.window === event.window,
+                   !confirmation.bounds.intersection(confirmation.visibleRect)
+                       .contains(confirmation.convert(event.locationInWindow, from: nil)) {
+                    self.workspaceState.confirmingNoteCloseID = nil
+                }
                 self.lastOutsideDown = event.timestamp
                 self.pendingOpeningClick = nil
                 self.beginFileDragTracking(at: self.screenLocation(for: event))

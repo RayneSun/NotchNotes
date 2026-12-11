@@ -496,6 +496,98 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: environment.archiveURL), legacyData)
     }
 
+    func testOpeningMarkdownRegistersExistingWorkspaceFileAndImportsExternalImage() throws {
+        let environment = try makeEnvironment()
+        defer { environment.cleanUp() }
+        let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        let root = environment.directory
+        let inside = root.appendingPathComponent("Existing.md")
+        try "# Existing".write(to: inside, atomically: true, encoding: .utf8)
+        try store.openMarkdownFile(inside)
+        let chosenID = store.activeTabID
+        try store.openMarkdownFile(inside)
+        XCTAssertEqual(store.activeTabID, chosenID)
+        XCTAssertEqual(store.tabs.count, 2)
+        XCTAssertEqual(store.text, "# Existing")
+        XCTAssertEqual(try String(contentsOf: inside, encoding: .utf8), "# Existing")
+
+        let outside = root.appendingPathComponent("Imported", isDirectory: true)
+        let outsideImages = outside.appendingPathComponent("Images", isDirectory: true)
+        let workspaceImages = root.appendingPathComponent("Images", isDirectory: true)
+        for folder in [outsideImages, workspaceImages] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let originalImage = Data([1, 2, 3])
+        let existingImage = Data([4, 5, 6])
+        try originalImage.write(to: outsideImages.appendingPathComponent("same.png"))
+        try existingImage.write(to: workspaceImages.appendingPathComponent("same.png"))
+        let externalNote = outside.appendingPathComponent("External.md")
+        let externalText = "# Imported\n\n![Photo](Images/same.png)"
+        try externalText.write(to: externalNote, atomically: true, encoding: .utf8)
+
+        try store.openMarkdownFile(externalNote)
+        XCTAssertEqual(store.tabs.count, 3)
+        let imageLink = try XCTUnwrap(store.text.split(separator: "\n").last)
+        let image = try XCTUnwrap(ImageEmbedReference.parse(markdown: String(imageLink)))
+        let importedFilename = try XCTUnwrap(image.relativeFilename)
+        XCTAssertEqual(try Data(contentsOf: workspaceImages.appendingPathComponent(importedFilename)), originalImage)
+        XCTAssertEqual(try Data(contentsOf: workspaceImages.appendingPathComponent("same.png")), existingImage)
+        XCTAssertEqual(try String(contentsOf: externalNote, encoding: .utf8), externalText)
+    }
+
+    func testClosedTabKeepsItsMarkdownAndReopensWithTheSameIdentity() throws {
+        let environment = try makeEnvironment()
+        defer { environment.cleanUp() }
+        let root = environment.directory
+        let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        let firstID = store.activeTabID
+        store.updateText("# First page")
+        store.bindApplication("com.apple.Safari", to: firstID)
+        let second = store.addTab(text: "# Second page", select: false)
+        store.flush()
+        let markdown = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                .first { (try? String(contentsOf: $0, encoding: .utf8)) == "# First page" }
+        )
+
+        store.closeTab(firstID)
+        store.flush()
+        XCTAssertEqual(store.openTabs.map(\.id), [second.id])
+        XCTAssertEqual(store.activeTabID, second.id)
+        XCTAssertEqual(try String(contentsOf: markdown, encoding: .utf8), "# First page")
+
+        let reopened = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        XCTAssertEqual(reopened.openTabs.map(\.id), [second.id])
+        try reopened.openMarkdownFile(markdown)
+        XCTAssertEqual(reopened.activeTabID, firstID)
+        XCTAssertEqual(reopened.openTabs.count, 2)
+        XCTAssertEqual(reopened.noteID(boundTo: "com.apple.Safari"), firstID)
+    }
+
+    func testClosingWhitespaceOnlyTabDeletesItsMarkdown() throws {
+        let environment = try makeEnvironment()
+        defer { environment.cleanUp() }
+        let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        let firstID = store.activeTabID
+        store.updateText("# Keep this note")
+        let draft = store.addTab(text: " \n\t", select: true)
+        store.flush()
+        let markdown = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: environment.directory, includingPropertiesForKeys: nil)
+                .first { (try? String(contentsOf: $0, encoding: .utf8)) == draft.text }
+        )
+
+        store.closeTab(draft.id)
+        store.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markdown.path))
+        XCTAssertFalse(store.canRestoreDeletedNote)
+        let reloaded = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
+        XCTAssertEqual(reloaded.tabs.map(\.id), [firstID])
+        XCTAssertEqual(reloaded.activeTabID, firstID)
+        XCTAssertEqual(reloaded.text, "# Keep this note")
+    }
+
     private func makeEnvironment() throws -> TestEnvironment {
         let suiteName = "NoteStoreTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

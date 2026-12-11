@@ -1,9 +1,32 @@
 import AppKit
 import Foundation
 import NotchNotesCore
+import UniformTypeIdentifiers
 
 @MainActor
 enum SettingsDialogCoordinator {
+    static func openMarkdownFile(store: NoteStore, workspaceState: NotebookWorkspaceState, strings: AppStrings) {
+        withModalPresentation(workspaceState: workspaceState) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+            panel.directoryURL = store.storageDirectoryURL
+            panel.title = strings.openMarkdownFile
+            panel.prompt = strings.openItem
+            guard runDialog(panel, present: panel.runModal) == .OK, let url = panel.url else { return }
+            do {
+                try store.openMarkdownFile(url)
+            } catch {
+                presentElevatedAlert(
+                    style: .warning, title: strings.couldNotOpenMarkdownFile,
+                    message: error.localizedDescription, okTitle: strings.ok, workspaceState: workspaceState
+                )
+            }
+        }
+    }
+
     static func revealStorageLocation(in store: NoteStore) {
         store.flush(waitForDisk: true)
         let fileManager = FileManager.default

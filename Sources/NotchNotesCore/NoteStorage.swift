@@ -398,6 +398,12 @@ public enum NoteStorage {
             || FileManager.default.fileExists(atPath: archiveURL.path)
     }
 
+    public static func openMarkdownFile(_ file: URL, in archiveURL: URL) throws -> PersistedNotes {
+        try withExclusiveFileLock(for: archiveURL) {
+            try MarkdownNoteFiles.open(file, in: archiveURL.deletingLastPathComponent())
+        }
+    }
+
     /// Load the Markdown workspace, migrating legacy notes while holding the caller's lock.
     public static func openNotes(
         at archiveURL: URL,
